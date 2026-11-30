@@ -7,13 +7,22 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
   Info,
   LayoutGrid,
   LineChart,
+  Loader2,
+  Presentation,
   Scale,
   Table as TableIcon,
+  TrendingDown,
+  TrendingUp,
 } from "lucide-react";
-import type { SmallMultiplePanel, SwpChartSpec } from "@/lib/types";
+import type {
+  BusinessOverviewPanelSpec,
+  SmallMultiplePanel,
+  SwpChartSpec,
+} from "@/lib/types";
 import { INDUSTRY_VISUAL_ENCODING, SWP_COLORS } from "@/lib/chart-specs";
 
 interface SwpChartCardProps {
@@ -231,9 +240,273 @@ function SmallMultipleTile({
   );
 }
 
+/**
+ * Interactive Quadrant ECharts Card for 1-Slide 4-Chart Business Overview
+ * (Production, Revenue, Headcount, Productivity) with explicit % up/down calculations.
+ */
+function BusinessOverviewQuadPanel({
+  panel,
+  cvdPatternMode,
+  onRegisterInstance,
+}: {
+  panel: BusinessOverviewPanelSpec;
+  cvdPatternMode: boolean;
+  onRegisterInstance: (key: string, instance: echarts.ECharts | null) => void;
+}) {
+  const chartDivRef = useRef<HTMLDivElement | null>(null);
+
+  const forecastColor =
+    panel.forecastCalculation?.direction === "down"
+      ? "#DC2626"
+      : panel.forecastCalculation?.direction === "up"
+        ? "#059669"
+        : "#4F46E5";
+
+  useEffect(() => {
+    const el = chartDivRef.current;
+    if (!el) return;
+
+    const instance = echarts.init(el);
+    onRegisterInstance(panel.key, instance);
+
+    const esc = (s: unknown) =>
+      String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+
+    const option: echarts.EChartsOption = {
+      aria: { enabled: true, decal: { show: cvdPatternMode } },
+      animationDuration: 350,
+      textStyle: {
+        fontFamily: "var(--font-sans), ui-sans-serif, system-ui, sans-serif",
+        color: "#334155",
+      },
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        backgroundColor: "#ffffff",
+        borderColor: "#cbd5e1",
+        textStyle: { color: "#0f172a", fontSize: 11 },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [];
+          if (list.length === 0) return "";
+          const idx = (list[0] as { dataIndex?: number }).dataIndex ?? 0;
+          const pt = panel.points[idx];
+          if (!pt) return "";
+          const tag = pt.isForecast
+            ? ` <span style="color:${forecastColor};font-weight:700">(Forecast)</span>`
+            : pt.isTargetSimulation
+              ? ` <span style="color:#b45309;font-weight:600">(Sim Target)</span>`
+              : "";
+          const lines = [
+            `<div style="font-weight:700;margin-bottom:3px">${esc(panel.title)} — FY${esc(pt.year)}${tag}</div>`,
+            `<div>Nilai: <b>${esc(pt.formattedValue)}</b></div>`,
+          ];
+          if (pt.yoyPctFormatted) {
+            lines.push(
+              `<div>Perubahan YoY: <b>${esc(pt.yoyPctFormatted)}</b> (${esc(pt.yoyDeltaFormatted ?? "-")})</div>`
+            );
+          }
+          if (pt.isForecast && panel.forecastCalculation) {
+            lines.push(
+              `<div style="margin-top:4px;padding-top:3px;border-top:1px solid #e2e8f0;color:#334155;font-size:10px">${esc(panel.forecastCalculation.formulaText)}</div>`
+            );
+          }
+          return lines.join("");
+        },
+      },
+      grid: { left: 10, right: 10, top: 28, bottom: 24, containLabel: true },
+      xAxis: {
+        type: "category",
+        data: panel.points.map((p) => p.year),
+        axisLine: { lineStyle: { color: "#cbd5e1" } },
+        axisTick: { show: false },
+        axisLabel: { color: "#334155", fontSize: 11, fontWeight: 600 },
+      },
+      yAxis: {
+        type: "value",
+        min: 0,
+        splitNumber: 3,
+        splitLine: { lineStyle: { color: "#e2e8f0", type: "dashed" } },
+        axisLabel: { color: "#64748b", fontSize: 10 },
+      },
+      series: [
+        {
+          name: panel.title,
+          type: "bar",
+          barMaxWidth: 40,
+          label: {
+            show: true,
+            position: "top",
+            distance: 5,
+            fontSize: 10,
+            fontWeight: 700,
+            color: "#0f172a",
+            formatter: (p: { dataIndex: number }) => {
+              const pt = panel.points[p.dataIndex];
+              if (!pt || pt.value === null) return "";
+              if (panel.key === "headcount") {
+                return new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(
+                  Math.round(pt.value)
+                );
+              }
+              const num = new Intl.NumberFormat("id-ID", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              }).format(pt.value);
+              if (panel.key === "revenue") return `${num}T`;
+              if (panel.key === "productivity") return `${num}M`;
+              return num;
+            },
+          },
+          data: panel.points.map((pt) => {
+            if (pt.isForecast) {
+              return {
+                value: pt.value,
+                itemStyle: {
+                  color: forecastColor,
+                  borderRadius: [5, 5, 0, 0],
+                  borderColor: forecastColor,
+                  borderWidth: 1,
+                },
+              };
+            }
+            if (pt.isTargetSimulation) {
+              return {
+                value: pt.value,
+                itemStyle: {
+                  color: panel.color,
+                  borderRadius: [5, 5, 0, 0],
+                  decal: TARGET_SIM_DECAL,
+                  borderColor: panel.color,
+                  borderType: "dashed" as const,
+                  borderWidth: 1.5,
+                },
+              };
+            }
+            return {
+              value: pt.value,
+              itemStyle: {
+                color: panel.color,
+                borderRadius: [5, 5, 0, 0],
+              },
+            };
+          }),
+        },
+      ],
+    };
+
+    instance.setOption(option, true);
+    const observer = new ResizeObserver(() => instance.resize());
+    observer.observe(el);
+
+    return () => {
+      observer.disconnect();
+      onRegisterInstance(panel.key, null);
+      instance.dispose();
+    };
+  }, [panel, cvdPatternMode, forecastColor, onRegisterInstance]);
+
+  const fc = panel.forecastCalculation;
+  const histYoYs = panel.points
+    .map((pt, idx) => ({ pt, prev: idx > 0 ? panel.points[idx - 1] : null }))
+    .filter((item) => item.prev && !item.pt.isForecast && item.pt.yoyPctFormatted !== null);
+
+  return (
+    <div className="flex flex-col rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+      <div className="h-1 w-full" style={{ backgroundColor: panel.color }} />
+
+      {/* Quadrant Header */}
+      <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1">
+        <div className="min-w-0">
+          <div className="truncate text-xs font-bold text-slate-900">{panel.title}</div>
+          <div className="text-[10px] text-slate-500">Satuan: {panel.unit}</div>
+        </div>
+
+        {fc ? (
+          <span
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+              fc.direction === "down"
+                ? "border-rose-200 bg-rose-50 text-rose-700"
+                : "border-emerald-200 bg-emerald-50 text-emerald-700"
+            }`}
+          >
+            {fc.direction === "down" ? (
+              <TrendingDown className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <TrendingUp className="h-3 w-3" aria-hidden="true" />
+            )}
+            {fc.forecastYear}F: {fc.changePctFormatted}
+          </span>
+        ) : (
+          panel.points[panel.points.length - 1]?.yoyPctFormatted && (
+            <span className="inline-flex shrink-0 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 tabular-nums">
+              YoY: {panel.points[panel.points.length - 1].yoyPctFormatted}
+            </span>
+          )
+        )}
+      </div>
+
+      {/* ECharts Column Chart */}
+      <div
+        ref={chartDivRef}
+        className="w-full h-44 px-1"
+        role="img"
+        aria-label={`Chart ${panel.title} (${panel.unit})`}
+      />
+
+      {/* Explicit YoY % & Forecast Calculation Breakdown Strip */}
+      <div className="mt-auto border-t border-slate-100 bg-slate-50/80 px-3 py-2 text-[11px] space-y-1 tabular-nums">
+        {histYoYs.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600">
+            <span className="font-semibold text-slate-500">Historis:</span>
+            {histYoYs.map(({ pt, prev }) => {
+              const isDown = pt.yoyPctFormatted?.startsWith("-");
+              return (
+                <span
+                  key={pt.year}
+                  className={`rounded px-1.5 py-0.5 font-medium ${
+                    isDown
+                      ? "bg-orange-50 text-orange-800 border border-orange-200/80"
+                      : "bg-blue-50 text-blue-800 border border-blue-200/70"
+                  }`}
+                >
+                  {prev!.year}→{pt.year}: {pt.yoyPctFormatted} ({pt.yoyDeltaFormatted})
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        {fc && (
+          <div
+            className={`rounded-md border px-2 py-1 text-[11px] font-semibold leading-snug ${
+              fc.direction === "down"
+                ? "border-rose-200/90 bg-rose-50/70 text-rose-900"
+                : "border-emerald-200/90 bg-emerald-50/70 text-emerald-900"
+            }`}
+          >
+            <span className="font-bold">Kalkulasi {fc.forecastYear}F:</span> {fc.formulaText}
+          </div>
+        )}
+
+        {panel.crossCheckNote && (
+          <div className="text-[10px] italic text-violet-700">{panel.crossCheckNote}</div>
+        )}
+
+        {panel.unitUnavailableNote && (
+          <div className="text-[10px] text-amber-800">{panel.unitUnavailableNote}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<echarts.ECharts | null>(null);
+  const panelChartRefs = useRef<Record<string, echarts.ECharts | null>>({});
 
   const [viewMode, setViewMode] = useState<"chart" | "table">("chart");
   const [chartOverride, setChartOverride] = useState<"column" | "line">(
@@ -243,12 +516,22 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
   const [comboMode, setComboMode] = useState<"stacked" | "indexed" | "dual">("stacked");
   const [useSharedScale, setUseSharedScale] = useState(true);
   const [cvdPatternMode, setCvdPatternMode] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<"pptx" | "pdf" | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const registerPanelChart = React.useCallback(
+    (key: string, instance: echarts.ECharts | null) => {
+      panelChartRefs.current[key] = instance;
+    },
+    []
+  );
 
   useEffect(() => {
     setChartOverride(spec.kind === "line" ? "line" : "column");
     setComboMode("stacked");
     setUseSharedScale(true);
     setViewMode("chart");
+    setExportError(null);
   }, [spec.id, spec.kind]);
 
   const hasTargetSimPoint = Boolean(spec.targetSimulationFlags?.some(Boolean));
@@ -256,6 +539,8 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
     spec.kind === "small_multiples" &&
     Array.isArray(spec.smallMultiples) &&
     spec.smallMultiples.length > 0;
+  const isBusinessOverviewSlide =
+    spec.kind === "business_overview_slide" && Boolean(spec.businessOverview);
 
   const sharedSmallMultiplesMax = useMemo(() => {
     if (!spec.smallMultiples) return 1;
@@ -269,7 +554,7 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
   }, [spec.smallMultiples]);
 
   const echartsOption = useMemo<echarts.EChartsOption | null>(() => {
-    if (isSmallMultiplesGrid) return null;
+    if (isSmallMultiplesGrid || isBusinessOverviewSlide) return null;
 
     const baseTextStyle = {
       fontFamily: "var(--font-sans), ui-sans-serif, system-ui, sans-serif",
@@ -1129,10 +1414,16 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
         }),
       })),
     };
-  }, [spec, chartOverride, comboMode, cvdPatternMode, isSmallMultiplesGrid]);
+  }, [spec, chartOverride, comboMode, cvdPatternMode, isSmallMultiplesGrid, isBusinessOverviewSlide]);
 
   useEffect(() => {
-    if (viewMode !== "chart" || isSmallMultiplesGrid || !echartsOption || !containerRef.current) {
+    if (
+      viewMode !== "chart" ||
+      isSmallMultiplesGrid ||
+      isBusinessOverviewSlide ||
+      !echartsOption ||
+      !containerRef.current
+    ) {
       return;
     }
 
@@ -1150,7 +1441,105 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
       instance.dispose();
       chartInstanceRef.current = null;
     };
-  }, [echartsOption, viewMode, isSmallMultiplesGrid]);
+  }, [echartsOption, viewMode, isSmallMultiplesGrid, isBusinessOverviewSlide]);
+
+  /**
+   * Flexible Slide Export to Real PowerPoint (.pptx) or Widescreen Landscape PDF (.pdf)
+   * Works on ALL SWP charts (3-year demography charts, comparisons, AND 4-chart 1-slide Business Overview).
+   */
+  const handleExportSlideDocument = async (format: "pptx" | "pdf") => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    setExportError(null);
+
+    try {
+      const chartImages: Record<string, string> = {};
+
+      if (isBusinessOverviewSlide && spec.businessOverview) {
+        for (const panel of spec.businessOverview.panels) {
+          const inst = panelChartRefs.current[panel.key];
+          if (inst && !inst.isDisposed()) {
+            try {
+              const url = inst.getDataURL({
+                type: "png",
+                pixelRatio: 2,
+                backgroundColor: "#ffffff",
+              });
+              if (url && url.startsWith("data:image/png;base64,")) {
+                chartImages[panel.key] = url;
+              }
+            } catch {
+              // Fall back cleanly to server-side vector/native chart
+            }
+          }
+        }
+      } else if (chartInstanceRef.current && !chartInstanceRef.current.isDisposed()) {
+        try {
+          const url = chartInstanceRef.current.getDataURL({
+            type: "png",
+            pixelRatio: 2,
+            backgroundColor: "#ffffff",
+          });
+          if (url && url.startsWith("data:image/png;base64,")) {
+            chartImages.main = url;
+          }
+        } catch {
+          // Fall back cleanly to server-side vector/native chart
+        }
+      }
+
+      const postExport = (includeImages: boolean) =>
+        fetch("/api/swp/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            includeImages && Object.keys(chartImages).length > 0
+              ? { format, spec, chartImages }
+              : { format, spec }
+          ),
+        });
+
+      let res = await postExport(true);
+      // Automatic fallback without heavy PNG payload if body was too large or rejected
+      if (!res.ok && (res.status === 413 || res.status === 400) && Object.keys(chartImages).length > 0) {
+        res = await postExport(false);
+      }
+
+      if (!res.ok) {
+        let msg = `Gagal export ${format.toUpperCase()} (HTTP ${res.status}).`;
+        try {
+          const errJson = (await res.json()) as { error?: string; message?: string };
+          msg = errJson.message || errJson.error || msg;
+        } catch {
+          // ignore JSON parse failure
+        }
+        throw new Error(msg);
+      }
+
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") ?? "";
+      const match = cd.match(/filename="([^"]+)"/);
+      const safeName = (spec.businessOverview?.slideTitle ?? spec.title)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .slice(0, 60);
+      const filename = match?.[1] ?? `lantip-${safeName}.${format}`;
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 15_000);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : `Gagal export ${format.toUpperCase()}.`);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   /**
    * Executive Slide-Ready PNG Export:
@@ -1165,8 +1554,27 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
     let bodyHeight = 0;
     let width = 1200;
     let chartImg: HTMLImageElement | null = null;
+    const panelImgs: Array<{ panel: BusinessOverviewPanelSpec; img: HTMLImageElement | null }> = [];
 
-    if (isSmallMultiplesGrid && spec.smallMultiples) {
+    if (isBusinessOverviewSlide && spec.businessOverview) {
+      width = 1440;
+      bodyHeight = 760;
+      for (const panel of spec.businessOverview.panels) {
+        const inst = panelChartRefs.current[panel.key];
+        if (inst) {
+          const url = inst.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#ffffff" });
+          const img = new Image();
+          img.src = url;
+          await new Promise<void>((resolve) => {
+            img.onload = () => resolve();
+            img.onerror = () => resolve();
+          });
+          panelImgs.push({ panel, img });
+        } else {
+          panelImgs.push({ panel, img: null });
+        }
+      }
+    } else if (isSmallMultiplesGrid && spec.smallMultiples) {
       const cols = 3;
       const rowsCount = Math.ceil(spec.smallMultiples.length / cols);
       bodyHeight = rowsCount * 164 + 28;
@@ -1217,8 +1625,78 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
       lines.forEach((line, i) => ctx.fillText(line, padX, 106 + i * 24));
     }
 
-    // Body: either ECharts image or Small Multiples 10-BU Canvas grid
-    if (isSmallMultiplesGrid && spec.smallMultiples) {
+    // Body: either 4-panel Business Overview, Small Multiples grid, or single ECharts image
+    if (isBusinessOverviewSlide && panelImgs.length > 0) {
+      const gap = 24;
+      const cardW = Math.floor((width - padX * 2 - gap) / 2);
+      const cardH = 356;
+      panelImgs.slice(0, 4).forEach(({ panel, img }, idx) => {
+        const col = idx % 2;
+        const row = Math.floor(idx / 2);
+        const x0 = padX + col * (cardW + gap);
+        const y0 = headerH + 10 + row * (cardH + gap);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(x0, y0, cardW, cardH);
+        ctx.strokeRect(x0, y0, cardW, cardH);
+
+        ctx.fillStyle = panel.color;
+        ctx.fillRect(x0, y0, cardW, 6);
+
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "700 18px Segoe UI, Inter, sans-serif";
+        ctx.fillText(`${panel.title} (${panel.unit})`, x0 + 16, y0 + 32);
+
+        if (panel.forecastCalculation) {
+          ctx.fillStyle =
+            panel.forecastCalculation.direction === "down" ? "#b91c1c" : "#047857";
+          ctx.font = "700 15px Segoe UI, Inter, sans-serif";
+          ctx.fillText(
+            `${panel.forecastCalculation.forecastYear}F: ${panel.forecastCalculation.changePctFormatted}`,
+            x0 + cardW - 148,
+            y0 + 32
+          );
+        }
+
+        if (img) {
+          ctx.drawImage(img, x0 + 10, y0 + 42, cardW - 20, 232);
+        }
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(x0 + 10, y0 + 280, cardW - 20, 64);
+        ctx.strokeStyle = "#e2e8f0";
+        ctx.strokeRect(x0 + 10, y0 + 280, cardW - 20, 64);
+
+        const histStr = panel.points
+          .map((pt, i) =>
+            i > 0 && !pt.isForecast && pt.yoyPctFormatted
+              ? `${panel.points[i - 1].year}→${pt.year}: ${pt.yoyPctFormatted}`
+              : null
+          )
+          .filter(Boolean)
+          .join("  |  ");
+
+        ctx.fillStyle = "#475569";
+        ctx.font = "500 13px Segoe UI, Inter, sans-serif";
+        ctx.fillText(histStr ? `YoY: ${histStr}` : `Satuan: ${panel.unit}`, x0 + 18, y0 + 303);
+
+        if (panel.forecastCalculation) {
+          ctx.fillStyle =
+            panel.forecastCalculation.direction === "down" ? "#b91c1c" : "#047857";
+          ctx.font = "700 14px Segoe UI, Inter, sans-serif";
+          ctx.fillText(
+            `Kalkulasi ${panel.forecastCalculation.forecastYear}F: ${panel.forecastCalculation.formulaText}`.slice(
+              0,
+              86
+            ),
+            x0 + 18,
+            y0 + 328
+          );
+        }
+      });
+    } else if (isSmallMultiplesGrid && spec.smallMultiples) {
       const cols = 3;
       const gap = 18;
       const tileW = Math.floor((width - padX * 2 - gap * (cols - 1)) / cols);
@@ -1478,10 +1956,49 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
             type="button"
             onClick={() => setViewMode((m) => (m === "chart" ? "table" : "chart"))}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 transition"
-            title="Toggle tampilan tabel data aksesibel"
+            title="Toggle tampilan tabel data & kalkulasi aksesibel"
           >
             <TableIcon className="h-3.5 w-3.5" />
-            {viewMode === "chart" ? "Tabel" : "Grafik"}
+            {viewMode === "chart" ? (isBusinessOverviewSlide ? "Tabel Kalkulasi" : "Tabel") : "Grafik"}
+          </button>
+
+          {/* Flexible Slide Export: PowerPoint (.pptx) & PDF (.pdf) available on ALL charts */}
+          <button
+            type="button"
+            onClick={() => void handleExportSlideDocument("pptx")}
+            disabled={exportingFormat !== null}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+              spec.preferredExportFormat === "pptx" || isBusinessOverviewSlide
+                ? "border-blue-600 bg-blue-600 text-white hover:bg-blue-700 shadow-2xs"
+                : "border-blue-200 bg-blue-50/80 text-blue-800 hover:bg-blue-100"
+            }`}
+            title="Unduh sebagai 1-Slide PowerPoint (.pptx) yang dapat diedit"
+          >
+            {exportingFormat === "pptx" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            PPT
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportSlideDocument("pdf")}
+            disabled={exportingFormat !== null}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+              spec.preferredExportFormat === "pdf"
+                ? "border-rose-600 bg-rose-600 text-white hover:bg-rose-700 shadow-2xs"
+                : "border-rose-200 bg-rose-50/70 text-rose-800 hover:bg-rose-100"
+            }`}
+            title="Unduh sebagai Slide PDF Landscape (.pdf)"
+          >
+            {exportingFormat === "pdf" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            PDF
           </button>
 
           {viewMode === "chart" && (
@@ -1492,7 +2009,7 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
               title="Export Slide-Ready PNG (lengkap judul, takeaway, sumber & status data)"
             >
               <Download className="h-3.5 w-3.5" />
-              Slide PNG
+              PNG
             </button>
           )}
 
@@ -1508,8 +2025,18 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
         </div>
       </div>
 
+      {/* Inline Export Error Banner if any */}
+      {exportError && (
+        <div
+          role="alert"
+          className="border-b border-rose-200 bg-rose-50 px-4 py-1.5 text-[11px] font-medium text-rose-800"
+        >
+          {exportError}
+        </div>
+      )}
+
       {/* Simulation Visual Legend Strip when FY2026 target simulation is present */}
-      {viewMode === "chart" && (hasTargetSimPoint || isSmallMultiplesGrid) && (
+      {viewMode === "chart" && !isBusinessOverviewSlide && (hasTargetSimPoint || isSmallMultiplesGrid) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-white px-4 py-1.5 text-[11px] text-slate-500">
           <div className="flex items-center gap-4">
             <span className="inline-flex items-center gap-1.5">
@@ -1565,6 +2092,66 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
                 ))}
               </tbody>
             </table>
+          </div>
+        ) : isBusinessOverviewSlide && spec.businessOverview ? (
+          <div className="space-y-3">
+            {/* 1-Slide Executive Presentation Preview Frame (2x2 Separate Charts) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                    1-Slide Preview (16:9)
+                  </span>
+                  <span className="text-xs font-bold text-slate-900">
+                    {spec.businessOverview.slideTitle}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    • {spec.businessOverview.scopeLabel}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="inline-block h-2.5 w-2.5 rounded-xs bg-blue-600" />
+                    Historis
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-xs border border-dashed border-slate-700"
+                      style={{
+                        backgroundImage:
+                          "repeating-linear-gradient(45deg, #475569, #475569 2px, #ffffff 2px, #ffffff 4px)",
+                      }}
+                    />
+                    2026* Sim Target
+                  </span>
+                  {spec.businessOverview.forecastYear && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-600" />
+                      <span className="inline-block h-2.5 w-2.5 rounded-xs bg-rose-600" />
+                      {spec.businessOverview.forecastYear}F Forecast (Naik/Turun)
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {spec.businessOverview.panels.map((panel) => (
+                  <BusinessOverviewQuadPanel
+                    key={panel.key}
+                    panel={panel}
+                    cvdPatternMode={cvdPatternMode}
+                    onRegisterInstance={registerPanelChart}
+                  />
+                ))}
+              </div>
+
+              {spec.businessOverview.consistencyCheckNote && (
+                <div className="rounded-lg border border-violet-200 bg-violet-50/80 px-3 py-2 text-[11px] text-violet-950">
+                  <strong>Cross-Check Konsistensi:</strong>{" "}
+                  {spec.businessOverview.consistencyCheckNote}
+                </div>
+              )}
+            </div>
           </div>
         ) : isSmallMultiplesGrid ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 p-1">

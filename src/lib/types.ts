@@ -1,4 +1,12 @@
-export type SwpMetricType = "headcount" | "revenue" | "productivity" | "revenue_vs_hc" | "business_target";
+export type SwpMetricType =
+  | "headcount"
+  | "revenue"
+  | "productivity"
+  | "revenue_vs_hc"
+  | "business_target"
+  | "production";
+
+export type SwpExportFormat = "pptx" | "pdf" | "both";
 
 export type SwpChartKind =
   | "column"
@@ -8,7 +16,72 @@ export type SwpChartKind =
   | "waterfall"
   | "small_multiples"
   | "portfolio_scatter"
-  | "forecast_fan";
+  | "forecast_fan"
+  | "business_overview_slide";
+
+export type BusinessOverviewMetricKey =
+  | "production"
+  | "revenue"
+  | "headcount"
+  | "productivity";
+
+export interface BusinessOverviewDataPoint {
+  year: string;
+  fiscalYear: number;
+  value: number | null;
+  formattedValue: string;
+  isTargetSimulation: boolean;
+  isForecast: boolean;
+  yoyDelta: number | null;
+  yoyDeltaFormatted: string | null;
+  yoyPct: number | null;
+  yoyPctFormatted: string | null;
+}
+
+export interface BusinessOverviewForecastCalc {
+  baseYear: number;
+  forecastYear: number;
+  baseValue: number;
+  baseFormatted: string;
+  changePct: number;
+  changePctFormatted: string;
+  deltaValue: number;
+  deltaFormatted: string;
+  exactForecastValue: number;
+  forecastValue: number;
+  forecastFormatted: string;
+  formulaText: string;
+  direction: "up" | "down" | "flat";
+  isDerivedFromRevenueAndHc?: boolean;
+}
+
+export interface BusinessOverviewPanelSpec {
+  key: BusinessOverviewMetricKey;
+  title: string;
+  shortTitle: string;
+  unit: string;
+  color: string;
+  points: BusinessOverviewDataPoint[];
+  forecastCalculation?: BusinessOverviewForecastCalc;
+  crossCheckNote?: string;
+  unitUnavailableNote?: string;
+}
+
+export interface BusinessOverviewSlideSpec {
+  slideTitle: string;
+  scopeLabel: string;
+  industryLabel: string;
+  includedBusinessUnits: Array<{
+    buCode: string;
+    displayName: string;
+    industry: string;
+    businessTargetUnit: string | null;
+  }>;
+  historicalYears: number[];
+  forecastYear?: number;
+  panels: BusinessOverviewPanelSpec[];
+  consistencyCheckNote?: string;
+}
 
 export interface ProvenanceMetadata {
   businessUnits: string[];
@@ -95,6 +168,8 @@ export interface SwpChartSpec {
     downsideValues: Array<number | null>;
     splitIndex: number; // Index of anchor year (e.g., 2026*) where forecast begins
   };
+  businessOverview?: BusinessOverviewSlideSpec;
+  preferredExportFormat?: SwpExportFormat;
   supportsChartTypeToggle?: boolean;
   supportsIndexedMode?: boolean;
   supportsSmallMultiplesMode?: boolean;
@@ -192,4 +267,111 @@ export interface IndustryOutlookSpec {
   sourceLimitationNotice?: string;
   uncertaintyStatement: string;
   governanceDisclaimer: string;
+}
+
+export type BenchmarkMetricKey =
+  | "revenue"
+  | "production"
+  | "headcount"
+  | "revenue_per_hc"
+  | "production_per_hc";
+
+export interface CompetitorYearMetrics {
+  fiscalYear: number;
+  revenueIdr: number | null;
+  revenueTriliun: number | null;
+  revenueFormatted: string;
+  revenueOriginalText: string;
+  productionValue: number | null;
+  productionUnit: string | null;
+  productionFormatted: string;
+  headcount: number | null;
+  headcountFormatted: string;
+  revenuePerHcMiliar: number | null;
+  revenuePerHcFormatted: string;
+  productionPerHcValue: number | null;
+  productionPerHcUnit: string | null;
+  productionPerHcFormatted: string;
+  sourceName: string;
+  sourceUrl: string | null;
+  filingDate: string | null;
+  dataStatus: string;
+}
+
+export interface CompetitorEntityBenchmark {
+  code: string;
+  name: string;
+  ticker: string;
+  isTargetBu: boolean;
+  isInternalPeer: boolean;
+  outlookIndustry: string;
+  headcountScope: string;
+  latestYear: number;
+  latest: CompetitorYearMetrics;
+  history: CompetitorYearMetrics[];
+  threeYearChanges: {
+    revenuePct: string | null;
+    productionPct: string | null;
+    headcountPct: string | null;
+    revenuePerHcPct: string | null;
+    productionPerHcPct: string | null;
+  };
+  notes: string | null;
+}
+
+export interface CompetitorPeerStats {
+  latestYear: number;
+  peerCount: number;
+  medianRevenueTriliun: number | null;
+  medianProductionValue: number | null;
+  medianHeadcount: number | null;
+  medianRevenuePerHcMiliar: number | null;
+  medianProductionPerHcValue: number | null;
+  targetRanks: {
+    revenue: string | null;
+    production: string | null;
+    headcount: string | null;
+    revenuePerHc: string | null;
+    productionPerHc: string | null;
+  };
+  targetVsMedianPct: {
+    revenue: string | null;
+    production: string | null;
+    headcount: string | null;
+    revenuePerHc: string | null;
+    productionPerHc: string | null;
+  };
+}
+
+export interface CompetitorSourceCitation {
+  companyCode: string;
+  companyName: string;
+  ticker: string;
+  yearsCovered: string;
+  sourceName: string;
+  sourceUrl: string | null;
+  filingDate: string | null;
+  currencyAndScopeNote: string;
+  dataStatus: "INTERNAL_DUMMY" | "VERIFIED_PUBLIC_FILING";
+}
+
+export interface CompetitorBenchmarkSpec {
+  id: string;
+  title: string;
+  subtitle: string;
+  outlookIndustry: string;
+  comparisonYears: number[];
+  latestYear: number;
+  productionUnit: string | null;
+  productionPerHcUnit: string | null;
+  hasHomogeneousProductionUnit: boolean;
+  targetBuCode: string;
+  targetBuName: string;
+  targetLatestInternal2026Note?: string;
+  mode: "VERIFIED_EXTERNAL_PEERS" | "INTERNAL_PEERS_ONLY" | "NO_PEERS_AVAILABLE";
+  entities: CompetitorEntityBenchmark[];
+  peerStats: CompetitorPeerStats;
+  keyInsights: string[];
+  sources: CompetitorSourceCitation[];
+  governanceNotes: string[];
 }

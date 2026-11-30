@@ -1,14 +1,23 @@
 import type {
   AnnualMetricRow,
+  BenchmarkMetricKey,
+  BusinessOverviewDataPoint,
+  BusinessOverviewForecastCalc,
+  BusinessOverviewPanelSpec,
+  BusinessOverviewSlideSpec,
   ChartDataRow,
+  CompetitorBenchmarkSpec,
+  CompetitorYearMetrics,
   PortfolioScatterPoint,
   ProvenanceMetadata,
   SmallMultiplePanel,
   SwpChartSpec,
+  SwpExportFormat,
   WaterfallStep,
 } from "./types";
 import {
   formatHeadcount,
+  formatIntegerId,
   formatPercentChange,
   formatProductivityMiliar,
   formatRevenueIdr,
@@ -76,12 +85,13 @@ function median(nums: number[]): number {
 
 export function buildSingleBuTrendChart(params: {
   buDisplayName: string;
-  metric: "headcount" | "revenue" | "productivity" | "revenue_vs_hc";
+  metric: "headcount" | "revenue" | "productivity" | "revenue_vs_hc" | "production";
   rows: AnnualMetricRow[];
   chartType?: "column" | "line" | "combo";
+  preferredExportFormat?: SwpExportFormat;
   provenance: ProvenanceMetadata;
 }): SwpChartSpec {
-  const { buDisplayName, metric, rows, provenance } = params;
+  const { buDisplayName, metric, rows, provenance, preferredExportFormat } = params;
   const sorted = [...rows].sort((a, b) => a.fiscalYear - b.fiscalYear);
   const years = sorted.map((r) => String(r.fiscalYear));
   const targetFlags = sorted.map((r) => Boolean(r.isTargetSimulation));
@@ -148,6 +158,7 @@ export function buildSingleBuTrendChart(params: {
       supportsChartTypeToggle: false,
       supportsIndexedMode: true,
       supportsSmallMultiplesMode: true,
+      preferredExportFormat: preferredExportFormat ?? "both",
       ariaSummary:
         takeaway ?? `Perbandingan tren Revenue dan Headcount ${buDisplayName} periode ${yearRange}.`,
       provenance,
@@ -211,6 +222,7 @@ export function buildSingleBuTrendChart(params: {
         },
       ],
       supportsChartTypeToggle: true,
+      preferredExportFormat: preferredExportFormat ?? "both",
       ariaSummary: takeaway ?? `Tren Headcount ${buDisplayName} periode ${yearRange}.`,
       provenance,
       notes: provenance.caveats,
@@ -259,6 +271,7 @@ export function buildSingleBuTrendChart(params: {
         },
       ],
       supportsChartTypeToggle: true,
+      preferredExportFormat: preferredExportFormat ?? "both",
       ariaSummary: takeaway ?? `Tren Revenue ${buDisplayName} periode ${yearRange}.`,
       provenance,
       notes: provenance.caveats,
@@ -266,6 +279,61 @@ export function buildSingleBuTrendChart(params: {
       tableColumns: [
         { key: "label", label: "Tahun" },
         { key: "value", label: "Revenue (Rp triliun)" },
+        { key: "status", label: "Status" },
+      ],
+    };
+  }
+
+  if (metric === "production") {
+    const prodUnit = last?.businessTargetUnit ?? first?.businessTargetUnit ?? "Unit";
+    const values = sorted.map((r) => roundTo(r.businessTargetValue, 2));
+    const pct = formatPercentChange(first?.businessTargetValue ?? null, last?.businessTargetValue ?? null);
+    const fmtProd = (v: number | null) =>
+      v === null
+        ? "-"
+        : `${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }).format(v)} ${prodUnit}`;
+
+    const takeaway =
+      first && last
+        ? `Production / Output ${buDisplayName} berubah ${pct ?? "0%"} dari FY${first.fiscalYear} (${fmtProd(first.businessTargetValue)}) menjadi ${fmtProd(last.businessTargetValue)} pada FY${last.fiscalYear}.`
+        : undefined;
+
+    const tableRows: ChartDataRow[] = sorted.map((r) => ({
+      label: String(r.fiscalYear),
+      value: roundTo(r.businessTargetValue, 2),
+      formatted: fmtProd(r.businessTargetValue),
+      status: r.isTargetSimulation ? "Dummy (Target Sim)" : r.dataStatus,
+    }));
+
+    return {
+      id: makeChartId("prod-output-trend"),
+      kind: resolvedKind,
+      title: `Tren Production — ${buDisplayName} (${yearRange})`,
+      takeaway,
+      subtitle: `${buDisplayName} • Production / Output (${prodUnit}, baseline nol)`,
+      xAxisLabels: years,
+      targetSimulationFlags: targetFlags,
+      yAxisLabel: `Production (${prodUnit})`,
+      unit: prodUnit,
+      series: [
+        {
+          key: "value",
+          name: `Production (${prodUnit})`,
+          type: resolvedKind === "line" ? "line" : "bar",
+          unit: prodUnit,
+          color: "#0D9488",
+          values,
+        },
+      ],
+      supportsChartTypeToggle: true,
+      preferredExportFormat: preferredExportFormat ?? "both",
+      ariaSummary: takeaway ?? `Tren Production ${buDisplayName} periode ${yearRange}.`,
+      provenance,
+      notes: provenance.caveats,
+      tableRows,
+      tableColumns: [
+        { key: "label", label: "Tahun" },
+        { key: "value", label: `Production (${prodUnit})` },
         { key: "status", label: "Status" },
       ],
     };
@@ -312,6 +380,7 @@ export function buildSingleBuTrendChart(params: {
       },
     ],
     supportsChartTypeToggle: true,
+    preferredExportFormat: preferredExportFormat ?? "both",
     ariaSummary: takeaway ?? `Tren Revenue per HC ${buDisplayName} periode ${yearRange}.`,
     provenance,
     notes: provenance.caveats,
@@ -702,5 +771,574 @@ export function buildWaterfallChartSpec(params: {
       { key: "type", label: "Tipe" },
       { key: "display", label: "Nilai / Dampak HC" },
     ],
+  };
+}
+
+const idDec2Fmt = new Intl.NumberFormat("id-ID", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+const idPctFmt = new Intl.NumberFormat("id-ID", {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 2,
+});
+
+function formatSignedPercent(pct: number): string {
+  const rounded = Math.round(pct * 100) / 100;
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${idPctFmt.format(rounded)}%`;
+}
+
+function formatOverviewMetricValue(
+  key: BusinessOverviewPanelSpec["key"],
+  value: number | null,
+  unit: string
+): string {
+  if (value === null || !Number.isFinite(value)) return "-";
+  if (key === "headcount") return `${formatIntegerId(value)} HC`;
+  if (key === "revenue") return `Rp${idDec2Fmt.format(value)} T`;
+  if (key === "productivity") return `Rp${idDec2Fmt.format(value)} M/HC`;
+  return `${idDec2Fmt.format(value)} ${unit}`;
+}
+
+function formatOverviewMetricDelta(
+  key: BusinessOverviewPanelSpec["key"],
+  delta: number | null,
+  unit: string
+): string | null {
+  if (delta === null || !Number.isFinite(delta)) return null;
+  const sign = delta > 0 ? "+" : delta < 0 ? "-" : "";
+  const abs = Math.abs(delta);
+  if (key === "headcount") return `${sign}${formatIntegerId(abs)} HC`;
+  if (key === "revenue") return `${sign}Rp${idDec2Fmt.format(abs)} T`;
+  if (key === "productivity") return `${sign}Rp${idDec2Fmt.format(abs)} M/HC`;
+  return `${sign}${idDec2Fmt.format(abs)} ${unit}`;
+}
+
+function formatFactorExpr(pct: number): string {
+  const absPct = Math.abs(Math.round(pct * 100) / 100);
+  const absStr = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }).format(absPct);
+  return pct >= 0 ? `(1 + ${absStr}%)` : `(1 - ${absStr}%)`;
+}
+
+export interface BusinessOverviewYearAggregate {
+  fiscalYear: number;
+  isTargetSimulation: boolean;
+  productionValue: number | null;
+  revenueTriliun: number | null;
+  headcount: number | null;
+  productivityMiliar: number | null;
+}
+
+/**
+ * Builds a 1-Slide 4-Chart Executive Business Overview spec (Production, Revenue, Headcount, Productivity)
+ * covering historical 3-year demography + optional 2027F scenario forecast with explicit % up/down calculations.
+ */
+export function buildBusinessOverviewSlideSpec(params: {
+  slideTitle: string;
+  scopeLabel: string;
+  industryLabel: string;
+  includedBusinessUnits: BusinessOverviewSlideSpec["includedBusinessUnits"];
+  yearlyAggregates: BusinessOverviewYearAggregate[];
+  productionUnit: string;
+  productionUnitUnavailableNote?: string;
+  forecastYear?: number;
+  forecastAdjustments?: {
+    productionPct?: number;
+    revenuePct?: number;
+    headcountPct?: number;
+    productivityPct?: number;
+  };
+  preferredExportFormat?: SwpExportFormat;
+  provenance: ProvenanceMetadata;
+}): SwpChartSpec {
+  const {
+    slideTitle,
+    scopeLabel,
+    industryLabel,
+    includedBusinessUnits,
+    yearlyAggregates,
+    productionUnit,
+    productionUnitUnavailableNote,
+    forecastYear,
+    forecastAdjustments,
+    preferredExportFormat,
+    provenance,
+  } = params;
+
+  const sorted = [...yearlyAggregates].sort((a, b) => a.fiscalYear - b.fiscalYear);
+  const historicalYears = sorted.map((y) => y.fiscalYear);
+  const lastHist = sorted[sorted.length - 1];
+  const hasAnyForecast = Boolean(
+    forecastAdjustments &&
+      (forecastAdjustments.productionPct !== undefined ||
+        forecastAdjustments.revenuePct !== undefined ||
+        forecastAdjustments.headcountPct !== undefined ||
+        forecastAdjustments.productivityPct !== undefined)
+  );
+  const resolvedForecastYear =
+    hasAnyForecast ? (forecastYear ?? (lastHist ? lastHist.fiscalYear + 1 : 2027)) : undefined;
+
+  const buildPanel = (opts: {
+    key: BusinessOverviewPanelSpec["key"];
+    title: string;
+    shortTitle: string;
+    unit: string;
+    color: string;
+    extract: (row: BusinessOverviewYearAggregate) => number | null;
+    explicitPct?: number;
+    derivedForecastValue?: number | null;
+    unitUnavailableNote?: string;
+  }): BusinessOverviewPanelSpec => {
+    const points: BusinessOverviewDataPoint[] = [];
+
+    for (let i = 0; i < sorted.length; i++) {
+      const row = sorted[i];
+      const rawVal = opts.extract(row);
+      const val =
+        rawVal === null
+          ? null
+          : opts.key === "headcount"
+            ? Math.round(rawVal)
+            : roundTo(rawVal, 2);
+
+      let yoyDelta: number | null = null;
+      let yoyPct: number | null = null;
+      if (i > 0 && val !== null) {
+        const prevVal = points[i - 1]?.value ?? null;
+        if (prevVal !== null && prevVal !== 0) {
+          yoyDelta =
+            opts.key === "headcount" ? Math.round(val - prevVal) : roundTo(val - prevVal, 2);
+          yoyPct = roundTo(((val - prevVal) / Math.abs(prevVal)) * 100, 2);
+        }
+      }
+
+      points.push({
+        year: row.isTargetSimulation ? `${row.fiscalYear}*` : String(row.fiscalYear),
+        fiscalYear: row.fiscalYear,
+        value: val,
+        formattedValue: formatOverviewMetricValue(opts.key, val, opts.unit),
+        isTargetSimulation: row.isTargetSimulation,
+        isForecast: false,
+        yoyDelta,
+        yoyDeltaFormatted: formatOverviewMetricDelta(opts.key, yoyDelta, opts.unit),
+        yoyPct,
+        yoyPctFormatted: yoyPct !== null ? formatSignedPercent(yoyPct) : null,
+      });
+    }
+
+    let forecastCalculation: BusinessOverviewForecastCalc | undefined;
+    const basePoint = points[points.length - 1];
+    const baseRaw = lastHist ? opts.extract(lastHist) : null;
+
+    if (resolvedForecastYear && basePoint && baseRaw !== null && baseRaw > 0) {
+      if (opts.explicitPct !== undefined) {
+        const pct = opts.explicitPct;
+        const exactForecast = baseRaw * (1 + pct / 100);
+        const displayForecast =
+          opts.key === "headcount" ? Math.round(exactForecast) : roundTo(exactForecast, 2)!;
+        const baseForDisplay =
+          opts.key === "headcount" ? Math.round(baseRaw) : roundTo(baseRaw, 2)!;
+        const deltaVal =
+          opts.key === "headcount"
+            ? displayForecast - baseForDisplay
+            : roundTo(exactForecast - baseRaw, 2)!;
+
+        const baseFormatted = formatOverviewMetricValue(opts.key, baseForDisplay, opts.unit);
+        const forecastFormatted = formatOverviewMetricValue(opts.key, displayForecast, opts.unit);
+        const deltaFormatted = formatOverviewMetricDelta(opts.key, deltaVal, opts.unit) ?? "0";
+        const changePctFormatted = formatSignedPercent(pct);
+
+        const baseNumLabel =
+          opts.key === "headcount"
+            ? formatIntegerId(baseForDisplay)
+            : opts.key === "revenue"
+              ? `Rp${idDec2Fmt.format(baseForDisplay)} T`
+              : opts.key === "productivity"
+                ? `Rp${idDec2Fmt.format(baseForDisplay)} M`
+                : idDec2Fmt.format(baseForDisplay);
+
+        const exactHcSuffix =
+          opts.key === "headcount" && Math.abs(exactForecast - displayForecast) >= 0.005
+            ? `${idDec2Fmt.format(exactForecast)} ≈ ${forecastFormatted}`
+            : forecastFormatted;
+
+        forecastCalculation = {
+          baseYear: basePoint.fiscalYear,
+          forecastYear: resolvedForecastYear,
+          baseValue: baseForDisplay,
+          baseFormatted,
+          changePct: pct,
+          changePctFormatted,
+          deltaValue: deltaVal,
+          deltaFormatted,
+          exactForecastValue: roundTo(exactForecast, 4)!,
+          forecastValue: displayForecast,
+          forecastFormatted,
+          formulaText: `${baseNumLabel} × ${formatFactorExpr(pct)} = ${exactHcSuffix} (${deltaFormatted})`,
+          direction: pct > 0 ? "up" : pct < 0 ? "down" : "flat",
+          isDerivedFromRevenueAndHc: false,
+        };
+
+        points.push({
+          year: `${resolvedForecastYear}F`,
+          fiscalYear: resolvedForecastYear,
+          value: displayForecast,
+          formattedValue: forecastFormatted,
+          isTargetSimulation: false,
+          isForecast: true,
+          yoyDelta: deltaVal,
+          yoyDeltaFormatted: deltaFormatted,
+          yoyPct: pct,
+          yoyPctFormatted: changePctFormatted,
+        });
+      } else if (opts.derivedForecastValue !== undefined && opts.derivedForecastValue !== null) {
+        const displayForecast = roundTo(opts.derivedForecastValue, 2)!;
+        const baseForDisplay = roundTo(baseRaw, 2)!;
+        const deltaVal = roundTo(displayForecast - baseForDisplay, 2)!;
+        const impliedPct = roundTo(((opts.derivedForecastValue - baseRaw) / baseRaw) * 100, 2)!;
+        const baseFormatted = formatOverviewMetricValue(opts.key, baseForDisplay, opts.unit);
+        const forecastFormatted = formatOverviewMetricValue(opts.key, displayForecast, opts.unit);
+        const deltaFormatted = formatOverviewMetricDelta(opts.key, deltaVal, opts.unit) ?? "0";
+        const changePctFormatted = formatSignedPercent(impliedPct);
+
+        forecastCalculation = {
+          baseYear: basePoint.fiscalYear,
+          forecastYear: resolvedForecastYear,
+          baseValue: baseForDisplay,
+          baseFormatted,
+          changePct: impliedPct,
+          changePctFormatted,
+          deltaValue: deltaVal,
+          deltaFormatted,
+          exactForecastValue: roundTo(opts.derivedForecastValue, 4)!,
+          forecastValue: displayForecast,
+          forecastFormatted,
+          formulaText: `Implied Revenue ${resolvedForecastYear}F ÷ HC ${resolvedForecastYear}F = ${forecastFormatted} (${deltaFormatted} / ${changePctFormatted})`,
+          direction: impliedPct > 0 ? "up" : impliedPct < 0 ? "down" : "flat",
+          isDerivedFromRevenueAndHc: true,
+        };
+
+        points.push({
+          year: `${resolvedForecastYear}F`,
+          fiscalYear: resolvedForecastYear,
+          value: displayForecast,
+          formattedValue: forecastFormatted,
+          isTargetSimulation: false,
+          isForecast: true,
+          yoyDelta: deltaVal,
+          yoyDeltaFormatted: deltaFormatted,
+          yoyPct: impliedPct,
+          yoyPctFormatted: changePctFormatted,
+        });
+      }
+    }
+
+    return {
+      key: opts.key,
+      title: opts.title,
+      shortTitle: opts.shortTitle,
+      unit: opts.unit,
+      color: opts.color,
+      points,
+      forecastCalculation,
+      unitUnavailableNote: opts.unitUnavailableNote,
+    };
+  };
+
+  const productionPanel = buildPanel({
+    key: "production",
+    title: "Production",
+    shortTitle: "Production",
+    unit: productionUnit,
+    color: "#0D9488",
+    extract: (r) => r.productionValue,
+    explicitPct: forecastAdjustments?.productionPct,
+    unitUnavailableNote: productionUnitUnavailableNote,
+  });
+
+  const revenuePanel = buildPanel({
+    key: "revenue",
+    title: "Revenue",
+    shortTitle: "Revenue",
+    unit: "Rp triliun",
+    color: SWP_COLORS.primaryBlue,
+    extract: (r) => r.revenueTriliun,
+    explicitPct: forecastAdjustments?.revenuePct,
+  });
+
+  const headcountPanel = buildPanel({
+    key: "headcount",
+    title: "Headcount",
+    shortTitle: "Headcount",
+    unit: "HC",
+    color: SWP_COLORS.contrastOrange,
+    extract: (r) => r.headcount,
+    explicitPct: forecastAdjustments?.headcountPct,
+  });
+
+  // Compute implied Productivity 2027F if Revenue & HC both have forecasts (or baselines)
+  let impliedProductivity2027: number | null = null;
+  if (
+    resolvedForecastYear &&
+    lastHist &&
+    lastHist.revenueTriliun !== null &&
+    lastHist.headcount !== null &&
+    lastHist.headcount > 0 &&
+    (forecastAdjustments?.revenuePct !== undefined ||
+      forecastAdjustments?.headcountPct !== undefined)
+  ) {
+    const revForecastTriliun =
+      revenuePanel.forecastCalculation?.exactForecastValue ?? lastHist.revenueTriliun;
+    const hcForecast =
+      headcountPanel.forecastCalculation?.forecastValue ?? lastHist.headcount;
+    if (hcForecast > 0) {
+      impliedProductivity2027 = (revForecastTriliun * 1_000) / hcForecast;
+    }
+  }
+
+  const productivityPanel = buildPanel({
+    key: "productivity",
+    title: "Productivity (Revenue/HC)",
+    shortTitle: "Productivity",
+    unit: "Rp miliar/HC",
+    color: "#7C3AED",
+    extract: (r) => r.productivityMiliar,
+    explicitPct: forecastAdjustments?.productivityPct,
+    derivedForecastValue:
+      forecastAdjustments?.productivityPct === undefined ? impliedProductivity2027 : undefined,
+  });
+
+  // Check mathematical consistency between explicit Productivity % and implied (Rev % / HC %)
+  let consistencyCheckNote: string | undefined;
+  if (
+    resolvedForecastYear &&
+    forecastAdjustments?.productivityPct !== undefined &&
+    impliedProductivity2027 !== null &&
+    lastHist?.productivityMiliar &&
+    lastHist.productivityMiliar > 0
+  ) {
+    const impliedPct = roundTo(
+      ((impliedProductivity2027 - lastHist.productivityMiliar) / lastHist.productivityMiliar) * 100,
+      1
+    )!;
+    if (Math.abs(impliedPct - forecastAdjustments.productivityPct) >= 0.5) {
+      const explicitVal = productivityPanel.forecastCalculation?.forecastFormatted ?? "-";
+      const impliedVal = formatOverviewMetricValue("productivity", impliedProductivity2027, "Rp miliar/HC");
+      consistencyCheckNote = `Catatan Konsistensi Matematis: Chart Productivity menampilkan asumsi target eksplisit user (${formatSignedPercent(forecastAdjustments.productivityPct)} → ${explicitVal}). Sebagai cross-check, jika dihitung langsung dari rasio Revenue ${resolvedForecastYear}F ÷ HC ${resolvedForecastYear}F, Productivity tersirat adalah ${impliedVal} (${formatSignedPercent(impliedPct)}).`;
+      productivityPanel.crossCheckNote = `Cross-check Rev÷HC: ${impliedVal} (${formatSignedPercent(impliedPct)})`;
+    }
+  }
+
+  const panels = [productionPanel, revenuePanel, headcountPanel, productivityPanel];
+  const allYearLabels = revenuePanel.points.map((p) => p.year);
+
+  const histRange =
+    historicalYears.length > 1
+      ? `${historicalYears[0]}–${historicalYears[historicalYears.length - 1]}`
+      : `FY${historicalYears[0] ?? 2026}`;
+
+  const periodSubtitle = resolvedForecastYear
+    ? `${scopeLabel} • Historis ${histRange} + Forecast ${resolvedForecastYear}F (4 Chart Terpisah dalam 1 Slide)`
+    : `${scopeLabel} • Demography 3 Tahun ${histRange} (4 Chart Terpisah dalam 1 Slide)`;
+
+  const forecastSummaryBits = panels
+    .filter((p) => p.forecastCalculation)
+    .map(
+      (p) =>
+        `${p.shortTitle} ${p.forecastCalculation!.changePctFormatted} (${p.forecastCalculation!.forecastFormatted})`
+    );
+
+  const takeaway =
+    forecastSummaryBits.length > 0
+      ? `Simulasi ${resolvedForecastYear}F vs ${lastHist?.fiscalYear ?? 2026}* (${scopeLabel}): ${forecastSummaryBits.join(" • ")}.`
+      : `Ringkasan 4 metrik utama ${scopeLabel} periode ${histRange} dalam 1 slide eksekutif (Production, Revenue, Headcount, dan Productivity).`;
+
+  const tableColumns = [
+    { key: "metric", label: "Metrik" },
+    { key: "unit", label: "Satuan" },
+    ...allYearLabels.map((yr) => ({ key: `y_${yr.replace(/[^0-9a-zA-Z]/g, "")}`, label: `FY${yr}` })),
+    { key: "yoyHistory", label: "Perubahan Historis (YoY)" },
+    ...(resolvedForecastYear
+      ? [
+          { key: "forecastPct", label: `% Forecast ${resolvedForecastYear}F` },
+          { key: "forecastDelta", label: `Selisih (${resolvedForecastYear}F vs ${lastHist?.fiscalYear ?? 2026}*)` },
+          { key: "formula", label: `Kalkulasi ${resolvedForecastYear}F` },
+        ]
+      : []),
+  ];
+
+  const tableRows: ChartDataRow[] = panels.map((panel) => {
+    const row: ChartDataRow = {
+      label: panel.title,
+      metric: panel.title,
+      unit: panel.unit,
+    };
+
+    for (const pt of panel.points) {
+      row[`y_${pt.year.replace(/[^0-9a-zA-Z]/g, "")}`] = pt.formattedValue;
+    }
+
+    const histYoYs = panel.points
+      .filter((pt) => !pt.isForecast && pt.yoyPctFormatted !== null)
+      .map((pt, idx) => {
+        const prevYr = panel.points[idx]?.year ?? "";
+        return `${prevYr}→${pt.year}: ${pt.yoyPctFormatted} (${pt.yoyDeltaFormatted ?? "-"})`;
+      });
+    row.yoyHistory = histYoYs.length > 0 ? histYoYs.join(" | ") : "-";
+
+    if (resolvedForecastYear) {
+      row.forecastPct = panel.forecastCalculation?.changePctFormatted ?? "-";
+      row.forecastDelta = panel.forecastCalculation?.deltaFormatted ?? "-";
+      row.formula = panel.forecastCalculation?.formulaText ?? "-";
+    }
+
+    return row;
+  });
+
+  const notes: string[] = [
+    "Rule 4 Clarity: Chart Production menampilkan output operasional mentah (business_target_value), sedangkan KPI produktivitas resmi SWP tetap menggunakan Revenue per Headcount (Rp miliar/HC).",
+    ...(resolvedForecastYear
+      ? [
+          `Proyeksi ${resolvedForecastYear}F merupakan simulasi skenario berbasis asumsi persentase yang diminta pengguna (bukan keputusan MPP/PHK otomatis; memerlukan review SWP Sr Expert & persetujuan OE Division Head).`,
+        ]
+      : []),
+    ...(consistencyCheckNote ? [consistencyCheckNote] : []),
+    ...provenance.caveats,
+  ];
+
+  const businessOverview: BusinessOverviewSlideSpec = {
+    slideTitle,
+    scopeLabel,
+    industryLabel,
+    includedBusinessUnits,
+    historicalYears,
+    forecastYear: resolvedForecastYear,
+    panels,
+    consistencyCheckNote,
+  };
+
+  return {
+    id: makeChartId("business-overview"),
+    kind: "business_overview_slide",
+    title: slideTitle,
+    takeaway,
+    subtitle: periodSubtitle,
+    xAxisLabels: allYearLabels,
+    targetSimulationFlags: revenuePanel.points.map((p) => p.isTargetSimulation),
+    yAxisLabel: "Multi-Metrik (4 Chart Terpisah)",
+    unit: `${productionUnit} | Rp triliun | HC | Rp miliar/HC`,
+    series: [],
+    businessOverview,
+    preferredExportFormat: preferredExportFormat ?? "both",
+    supportsChartTypeToggle: false,
+    ariaSummary: `${slideTitle} — ${takeaway}`,
+    provenance,
+    notes,
+    tableRows,
+    tableColumns,
+  };
+}
+
+/**
+ * Pure client/server helper: Builds an export-ready SwpChartSpec from a CompetitorBenchmarkSpec
+ * so the user can export any benchmark metric chart directly to PPT (.pptx), PDF (.pdf), or CSV.
+ */
+export function buildBenchmarkExportChartSpec(
+  benchmark: CompetitorBenchmarkSpec,
+  metric: BenchmarkMetricKey = "revenue_per_hc"
+): SwpChartSpec {
+  const unit =
+    metric === "revenue"
+      ? "Rp triliun"
+      : metric === "production"
+        ? benchmark.productionUnit ?? "Unit"
+        : metric === "headcount"
+          ? "HC"
+          : metric === "revenue_per_hc"
+            ? "Rp miliar/HC"
+            : benchmark.productionPerHcUnit ?? "Output/HC";
+
+  const metricLabel =
+    metric === "revenue"
+      ? "Revenue (Rp triliun)"
+      : metric === "production"
+        ? `Production (${unit})`
+        : metric === "headcount"
+          ? "Total Headcount (HC)"
+          : metric === "revenue_per_hc"
+            ? "Productivity: Revenue / HC (Rp miliar/HC)"
+            : `Productivity: Production / HC (${unit})`;
+
+  const extractVal = (m: CompetitorYearMetrics): number | null => {
+    if (metric === "revenue") return m.revenueTriliun;
+    if (metric === "production") return m.productionValue;
+    if (metric === "headcount") return m.headcount;
+    if (metric === "revenue_per_hc") return m.revenuePerHcMiliar;
+    return m.productionPerHcValue;
+  };
+
+  const labels = benchmark.entities.map((e) =>
+    e.isTargetBu ? `${e.name} (Internal)` : `${e.name} (${e.code})`
+  );
+  const values = benchmark.entities.map((e) => extractVal(e.latest));
+
+  return {
+    id: `bench-chart-${benchmark.id}-${metric}`,
+    kind: "column",
+    title: `Competitor Benchmark ${metricLabel} — ${benchmark.targetBuName} vs Peers (FY${benchmark.latestYear})`,
+    takeaway: benchmark.keyInsights[0],
+    subtitle: `${benchmark.outlookIndustry} • FY${benchmark.latestYear} • Internal DATA DUMMY vs Verified Public Filings`,
+    xAxisLabels: labels,
+    yAxisLabel: metricLabel,
+    unit,
+    series: [
+      {
+        key: metric,
+        name: `FY${benchmark.latestYear}`,
+        type: "bar",
+        unit,
+        color: SWP_COLORS.primaryBlue,
+        values,
+      },
+    ],
+    preferredExportFormat: "both",
+    provenance: {
+      businessUnits: [benchmark.targetBuName],
+      industries: [benchmark.outlookIndustry],
+      period:
+        benchmark.comparisonYears.length > 1
+          ? `FY${benchmark.comparisonYears[0]}–FY${benchmark.comparisonYears[benchmark.comparisonYears.length - 1]}`
+          : `FY${benchmark.latestYear}`,
+      unit,
+      source: "PostgreSQL SWP Master (Internal) & IDX Audited Annual Reports (Peers)",
+      denominator: "Annual HC Snapshot / Reported Consolidated Employees",
+      datasetStatus: "INTERNAL DATA DUMMY vs VERIFIED PUBLIC FILINGS",
+      hasTargetSimulation: false,
+      caveats: benchmark.governanceNotes,
+    },
+    notes: benchmark.governanceNotes,
+    tableColumns: [
+      { key: "entity", label: "Perusahaan" },
+      { key: "year", label: "Tahun" },
+      { key: "revenue", label: "Revenue (Rp T)" },
+      { key: "production", label: `Production (${benchmark.productionUnit ?? "Unit"})` },
+      { key: "headcount", label: "Headcount (HC)" },
+      { key: "revenuePerHc", label: "Revenue/HC (Rp M)" },
+      { key: "productionPerHc", label: `Production/HC (${benchmark.productionPerHcUnit ?? "Unit/HC"})` },
+      { key: "source", label: "Sumber" },
+    ],
+    tableRows: benchmark.entities.map((e) => ({
+      label: e.name,
+      entity: `${e.name} (${e.ticker})`,
+      year: `FY${e.latestYear}`,
+      revenue: e.latest.revenueFormatted,
+      production: e.latest.productionFormatted,
+      headcount: e.latest.headcountFormatted,
+      revenuePerHc: e.latest.revenuePerHcFormatted,
+      productionPerHc: e.latest.productionPerHcFormatted,
+      source: e.latest.sourceName,
+    })),
   };
 }

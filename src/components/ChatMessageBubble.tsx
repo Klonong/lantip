@@ -12,8 +12,14 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { SwpChartCardLazy } from "./SwpChartCardLazy";
+import { CompetitorBenchmarkCardLazy } from "./CompetitorBenchmarkCardLazy";
 import { IndustryOutlookCard } from "./IndustryOutlookCard";
-import type { IndustryOutlookSpec, SuggestedQuestion, SwpChartSpec } from "@/lib/types";
+import type {
+  CompetitorBenchmarkSpec,
+  IndustryOutlookSpec,
+  SuggestedQuestion,
+  SwpChartSpec,
+} from "@/lib/types";
 
 export interface DisplayChatMessage {
   id: string;
@@ -38,7 +44,9 @@ function friendlyToolLabel(toolName: string): string {
     case "getSwpMetrics":
       return "Mengambil metrik SWP dari PostgreSQL...";
     case "generateSwpChart":
-      return "Menyusun chart standar SWP...";
+      return "Menyusun chart standar SWP (siap export PDF/PPT)...";
+    case "generateBusinessOverviewSlide":
+      return "Menyusun 1-Slide Business Overview (4 chart + kalkulasi % forecast)...";
     case "compareBusinessUnits":
       return "Membandingkan Business Unit & memeriksa Rule 3...";
     case "generatePortfolioVisual":
@@ -53,6 +61,8 @@ function friendlyToolLabel(toolName: string): string {
       return "Menjalankan prediksi SWP 2027–2029 berbasis data ekonomi global (IMF & World Bank)...";
     case "getGlobalEconomicIndicators":
       return "Membaca indikator ekonomi global IMF WEO & World Bank dari PostgreSQL...";
+    case "benchmarkCompetitors":
+      return "Menarik data terverifikasi kompetitor (IDX / Annual Report 3 tahun)...";
     default:
       return "Memproses data SWP...";
   }
@@ -60,6 +70,7 @@ function friendlyToolLabel(toolName: string): string {
 
 function extractToolOutputs(message: DisplayChatMessage) {
   const charts: SwpChartSpec[] = [];
+  const benchmarks: CompetitorBenchmarkSpec[] = [];
   const outlooks: IndustryOutlookSpec[] = [];
   const governanceAlerts: string[] = [];
   let suggestedQuestions: SuggestedQuestion[] = [];
@@ -67,7 +78,9 @@ function extractToolOutputs(message: DisplayChatMessage) {
 
   const collectResult = (res: Record<string, unknown> | undefined) => {
     if (!res || typeof res !== "object") return;
-    if (res.chart && typeof res.chart === "object") {
+    if (res.benchmark && typeof res.benchmark === "object") {
+      benchmarks.push(res.benchmark as CompetitorBenchmarkSpec);
+    } else if (res.chart && typeof res.chart === "object") {
       charts.push(res.chart as SwpChartSpec);
     }
     if (res.outlook && typeof res.outlook === "object") {
@@ -100,6 +113,7 @@ function extractToolOutputs(message: DisplayChatMessage) {
   // Fallback for messages restored from PostgreSQL chat_messages.tool_payloads
   if (
     charts.length === 0 &&
+    benchmarks.length === 0 &&
     outlooks.length === 0 &&
     Array.isArray(message.storedToolPayloads)
   ) {
@@ -108,7 +122,7 @@ function extractToolOutputs(message: DisplayChatMessage) {
     }
   }
 
-  return { charts, outlooks, governanceAlerts, suggestedQuestions, runningTools };
+  return { charts, benchmarks, outlooks, governanceAlerts, suggestedQuestions, runningTools };
 }
 
 interface ChatMessageBubbleProps {
@@ -129,7 +143,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
 
-  const { charts, outlooks, governanceAlerts, suggestedQuestions, runningTools } =
+  const { charts, benchmarks, outlooks, governanceAlerts, suggestedQuestions, runningTools } =
     extractToolOutputs(message);
 
   const handleCopy = async () => {
@@ -207,6 +221,11 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                 <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
               </div>
             )}
+
+            {/* Inline Lazy-Loaded Competitor Benchmark Cards (Table + Multi-Metric Chart + 3-Yr History + Sources) */}
+            {benchmarks.map((benchSpec) => (
+              <CompetitorBenchmarkCardLazy key={benchSpec.id} spec={benchSpec} />
+            ))}
 
             {/* Inline Lazy-Loaded Interactive SWP ECharts Cards */}
             {charts.map((chartSpec) => (

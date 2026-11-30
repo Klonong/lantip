@@ -18,10 +18,12 @@ import {
 } from "./format";
 import {
   buildBuComparisonChart,
+  buildBusinessOverviewSlideSpec,
   buildPortfolioScatterChart,
   buildSingleBuTrendChart,
   buildSmallMultiplesChart,
   buildWaterfallChartSpec,
+  type BusinessOverviewYearAggregate,
 } from "./chart-specs";
 import type {
   AnnualMetricRow,
@@ -29,6 +31,7 @@ import type {
   ProvenanceMetadata,
   SuggestedQuestion,
   SwpChartSpec,
+  SwpExportFormat,
   WaterfallStep,
 } from "./types";
 
@@ -398,11 +401,12 @@ export async function generateTrendChartData(
   db: AppDatabase,
   params: {
     buQuery: string;
-    metric: "headcount" | "revenue" | "productivity" | "revenue_vs_hc";
+    metric: "headcount" | "revenue" | "productivity" | "revenue_vs_hc" | "production";
     startYear?: number;
     endYear?: number;
     lastNYears?: number;
     chartType?: "column" | "line" | "combo";
+    preferredExportFormat?: SwpExportFormat;
   }
 ): Promise<{
   found: boolean;
@@ -439,6 +443,7 @@ export async function generateTrendChartData(
     };
   }
 
+  const prodUnit = rows[rows.length - 1]?.businessTargetUnit ?? res.match.businessTargetUnit ?? "Unit";
   const unit =
     params.metric === "headcount"
       ? "HC"
@@ -446,14 +451,24 @@ export async function generateTrendChartData(
         ? "Rp triliun"
         : params.metric === "revenue_vs_hc"
           ? "Rp triliun & HC"
-          : "Rp miliar/HC";
+          : params.metric === "production"
+            ? prodUnit
+            : "Rp miliar/HC";
 
-  const provenance = buildProvenance(rows, unit);
+  const extraCaveats =
+    params.metric === "production"
+      ? [
+          "Rule 4: Production menampilkan output operasional mentah (business_target_value); KPI produktivitas resmi SWP adalah Revenue per Headcount (Rp miliar/HC).",
+        ]
+      : [];
+
+  const provenance = buildProvenance(rows, unit, extraCaveats);
   const chart = buildSingleBuTrendChart({
     buDisplayName: res.match.displayName,
     metric: params.metric,
     rows,
     chartType: params.chartType,
+    preferredExportFormat: params.preferredExportFormat ?? "both",
     provenance,
   });
 
@@ -1040,5 +1055,258 @@ export async function getPortfolioOverview(db: AppDatabase) {
       productivityMiliar: roundTo(r.revenuePerHcMiliar, 2),
       productivityFormatted: formatProductivityMiliar(r.revenuePerHcMiliar),
     })),
+  };
+}
+
+function normalizeIndustryAlias(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const q = raw.trim().toLowerCase();
+  if (!q || q === "all" || q === "semua" || q === "portfolio" || q === "portofolio") {
+    return undefined;
+  }
+  if (/(mining|tambang|batu\s*bara|coal)/.test(q)) return "Mining";
+  if (/(nickel|nikel)/.test(q)) return "Nickel";
+  if (/(bank|perbankan)/.test(q)) return "Banking";
+  if (/(asuransi|insurance)/.test(q)) return "Insurance";
+  if (/(financial|keuangan)/.test(q)) return "Financial Services";
+  if (/(petrochem|petrokimia)/.test(q)) return "Petrochemical";
+  if (/(renewable|ebt|energi\s*terbarukan|solar|surya)/.test(q)) return "Renewable Energy";
+  if (/(trading|perdagangan)/.test(q)) return "Trading";
+  if (/(education|pendidikan|kampus|universitas|politeknik)/.test(q)) return "Education";
+  return raw.trim();
+}
+
+/**
+ * Tool: 1-Slide Executive Business Overview (4 Separate Demography Charts: Production, Revenue, Headcount, Productivity)
+ * Supports 3-year historical demography (e.g., 2024–2026) + optional 2027F scenario forecast with exact % up/down calculations,
+ * and flexible PPTX / PDF export.
+ */
+export async function generateBusinessOverviewSlideData(
+  db: AppDatabase,
+  params: {
+    slideTitle?: string;
+    buQuery?: string;
+    industry?: string;
+    years?: number[];
+    startYear?: number;
+    endYear?: number;
+    lastNYears?: number;
+    forecastYear?: number;
+    forecastAdjustments?: {
+      productionPct?: number;
+      revenuePct?: number;
+      headcountPct?: number;
+      productivityPct?: number;
+    };
+    preferredExportFormat?: SwpExportFormat;
+  }
+) {
+  let buIds: number[] | undefined;
+  let resolvedBu: BusinessUnitInfo | null = null;
+  let effectiveIndustry = normalizeIndustryAlias(params.industry);
+
+  if (params.buQuery && params.buQuery.trim().toLowerCase() !== "all") {
+    const res = await resolveBusinessUnit(db, params.buQuery);
+    if (res.match) {
+      resolvedBu = res.match;
+      buIds = [res.match.id];
+    } else if (!effectiveIndustry) {
+      // Resilience: if an industry name like "Mining" was passed into buQuery, resolve as industry
+      const fallbackInd = normalizeIndustryAlias(params.buQuery);
+      if (fallbackInd) {
+        const testRows = await fetchAnnualMetricRows(db, { industry: fallbackInd, years: [2026] });
+        if (testRows.length > 0) {
+          effectiveIndustry = fallbackInd;
+        }
+      }
+      if (!effectiveIndustry) {
+        return {
+          found: false,
+          error: `Business Unit atau industri "${params.buQuery}" tidak ditemukan secara spesifik.`,
+          availableBusinessUnits: res.candidates.map((c) => `${c.displayName} (${c.buCode} - ${c.industry})`),
+        };
+      }
+    }
+  }
+
+  let rows = await fetchAnnualMetricRows(db, {
+    buIds,
+    industry: resolvedBu ? undefined : effectiveIndustry,
+    years: params.years,
+    startYear: params.startYear,
+    endYear: params.endYear,
+  });
+
+  if (rows.length === 0) {
+    return {
+      found: false,
+      error: "Data tidak ditemukan untuk filter Business Unit / industri / periode yang diminta.",
+      availableYears: [2020, 2021, 2022, 2023, 2024, 2025, 2026],
+    };
+  }
+
+  // Default to last 3 years (2024, 2025, 2026) when neither explicit years nor start/end are passed
+  const distinctYears = Array.from(new Set(rows.map((r) => r.fiscalYear))).sort((a, b) => a - b);
+  const targetLastN =
+    params.lastNYears ??
+    (!params.years && params.startYear === undefined && params.endYear === undefined ? 3 : undefined);
+  if (targetLastN && targetLastN > 0 && distinctYears.length > targetLastN) {
+    const keepSet = new Set(distinctYears.slice(-targetLastN));
+    rows = rows.filter((r) => keepSet.has(r.fiscalYear));
+  }
+
+  const keptYears = Array.from(new Set(rows.map((r) => r.fiscalYear))).sort((a, b) => a - b);
+
+  // Deduplicate included BUs in deterministic order
+  const buMap = new Map<
+    string,
+    { buCode: string; displayName: string; industry: string; businessTargetUnit: string | null }
+  >();
+  for (const r of rows) {
+    if (!buMap.has(r.buCode)) {
+      buMap.set(r.buCode, {
+        buCode: r.buCode,
+        displayName: r.displayName,
+        industry: r.industry,
+        businessTargetUnit: r.businessTargetUnit,
+      });
+    }
+  }
+  const includedBusinessUnits = Array.from(buMap.values());
+
+  // Determine whether all included BUs share the exact same Production unit (e.g., Mining: BBB + GMR -> MMT)
+  const distinctProdUnits = Array.from(
+    new Set(
+      includedBusinessUnits
+        .map((b) => b.businessTargetUnit)
+        .filter((u): u is string => Boolean(u && u.trim()))
+    )
+  );
+  const homogeneousProdUnit = distinctProdUnits.length === 1 ? distinctProdUnits[0] : null;
+  const productionUnit = homogeneousProdUnit ?? `Index (${keptYears[0]}=100)`;
+  const productionUnitUnavailableNote = homogeneousProdUnit
+    ? undefined
+    : `Satuan produksi antar-BU berbeda (${distinctProdUnits.join(", ")}); chart Production dinormalisasi sebagai Index (${keptYears[0]}=100) agar tidak menjumlahkan satuan berbeda.`;
+
+  // For heterogeneous portfolio index, compute per-BU base value in keptYears[0]
+  const buBaseProdMap = new Map<string, number>();
+  if (!homogeneousProdUnit) {
+    const firstYr = keptYears[0];
+    for (const r of rows) {
+      if (r.fiscalYear === firstYr && r.businessTargetValue !== null && r.businessTargetValue > 0) {
+        buBaseProdMap.set(r.buCode, r.businessTargetValue);
+      }
+    }
+  }
+
+  const yearlyAggregates: BusinessOverviewYearAggregate[] = keptYears.map((yr) => {
+    const yrRows = rows.filter((r) => r.fiscalYear === yr);
+    const totalHc = yrRows.every((r) => r.headcount !== null)
+      ? yrRows.reduce((acc, r) => acc + (r.headcount ?? 0), 0)
+      : null;
+    const totalRevIdr = yrRows.every((r) => r.revenueIdr !== null)
+      ? yrRows.reduce((acc, r) => acc + (r.revenueIdr ?? 0), 0)
+      : null;
+    const weightedProd = computeProductivityMiliar(totalRevIdr, totalHc);
+
+    let prodVal: number | null = null;
+    if (homogeneousProdUnit) {
+      prodVal = yrRows.every((r) => r.businessTargetValue !== null)
+        ? yrRows.reduce((acc, r) => acc + (r.businessTargetValue ?? 0), 0)
+        : null;
+    } else {
+      const indices: number[] = [];
+      for (const r of yrRows) {
+        const base = buBaseProdMap.get(r.buCode);
+        if (base && r.businessTargetValue !== null) {
+          indices.push((r.businessTargetValue / base) * 100);
+        }
+      }
+      prodVal =
+        indices.length > 0 ? indices.reduce((a, b) => a + b, 0) / indices.length : null;
+    }
+
+    return {
+      fiscalYear: yr,
+      isTargetSimulation: yrRows.some((r) => r.isTargetSimulation),
+      productionValue: prodVal,
+      revenueTriliun: totalRevIdr !== null ? totalRevIdr / 1_000_000_000_000 : null,
+      headcount: totalHc,
+      productivityMiliar: weightedProd,
+    };
+  });
+
+  const slideTitle = params.slideTitle?.trim() || "Business Overview";
+  const scopeLabel = resolvedBu
+    ? `${resolvedBu.displayName} (${resolvedBu.industry})`
+    : effectiveIndustry
+      ? `${effectiveIndustry} (${includedBusinessUnits.map((b) => b.displayName).join(" & ")})`
+      : `Seluruh Portofolio (${includedBusinessUnits.length} Business Units)`;
+
+  const industryLabel = resolvedBu
+    ? resolvedBu.industry
+    : effectiveIndustry ?? Array.from(new Set(includedBusinessUnits.map((b) => b.industry))).join(", ");
+
+  const provenance = buildProvenance(
+    rows,
+    `Production (${productionUnit}), Revenue (Rp triliun), HC, Productivity (Rp miliar/HC)`
+  );
+
+  const chart = buildBusinessOverviewSlideSpec({
+    slideTitle,
+    scopeLabel,
+    industryLabel,
+    includedBusinessUnits,
+    yearlyAggregates,
+    productionUnit,
+    productionUnitUnavailableNote,
+    forecastYear: params.forecastYear,
+    forecastAdjustments: params.forecastAdjustments,
+    preferredExportFormat: params.preferredExportFormat ?? "both",
+    provenance,
+  });
+
+  const overview = chart.businessOverview!;
+
+  return {
+    found: true,
+    slideTitle,
+    scope: scopeLabel,
+    includedBusinessUnits,
+    historicalYears: overview.historicalYears,
+    forecastYear: overview.forecastYear ?? null,
+    preferredExportFormat: chart.preferredExportFormat,
+    metricsBreakdown: overview.panels.map((p) => ({
+      metric: p.title,
+      unit: p.unit,
+      series: p.points.map((pt) => ({
+        year: pt.year,
+        value: pt.value,
+        formatted: pt.formattedValue,
+        isTargetSimulation: pt.isTargetSimulation,
+        isForecast: pt.isForecast,
+        yoyDeltaFormatted: pt.yoyDeltaFormatted,
+        yoyPctFormatted: pt.yoyPctFormatted,
+      })),
+      forecastCalculation: p.forecastCalculation ?? null,
+      crossCheckNote: p.crossCheckNote ?? null,
+    })),
+    consistencyCheckNote: overview.consistencyCheckNote ?? null,
+    chart,
+    provenance,
+    suggestedQuestions: [
+      {
+        label: "Simulasi Skenario Lain (2027F)",
+        prompt: `Buat ulang slide Business Overview ${resolvedBu?.displayName ?? effectiveIndustry ?? "Mining"} dengan skenario konservatif: Production +10%, Revenue +8%, Headcount -5%, Productivity +3%.`,
+      },
+      {
+        label: "Detail per BU Mining (BBB vs GMR)",
+        prompt: "Bandingkan Revenue per HC dan Headcount Bunga Batu Bara vs Gerakan Mineral Resources tahun 2024 sampai 2026.",
+      },
+      {
+        label: "Prospek Industri 2027–2029",
+        prompt: `Lantip, prospek industri ${industryLabel} 2027–2029 seperti apa untuk workforce kita?`,
+      },
+    ],
   };
 }

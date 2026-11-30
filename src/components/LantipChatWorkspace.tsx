@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { useChat } from "@ai-sdk/react";
 import {
   AlertTriangle,
@@ -13,14 +14,17 @@ import {
   History,
   Info,
   Loader2,
+  LogOut,
   RotateCcw,
   ShieldCheck,
   Sparkles,
   Square,
+  UserCircle2,
 } from "lucide-react";
 import { ChatHistorySidebar } from "./ChatHistorySidebar";
 import { ChatMessageBubble, type DisplayChatMessage } from "./ChatMessageBubble";
 import type { StoredChatSessionSummary } from "@/lib/chat-sessions";
+import type { AuthUserPayload } from "@/lib/jwt";
 
 const DynamicSwpDataDrawer = dynamic(
   () => import("./SwpDataDrawer").then((mod) => mod.SwpDataDrawer),
@@ -94,6 +98,18 @@ const STARTER_PROMPTS: Array<{
     prompt: "Tampilkan HC waterfall IN-OUT Bunga Batu Bara periode 2024 sampai 2026.",
   },
   {
+    tag: "Benchmark • IDX",
+    title: "Competitor Benchmark Mining (3 Peers)",
+    prompt:
+      "Compare Bunga Batu Bara dengan 3 perusahaan mining lainnya dari sisi revenue, production, dan headcount beserta produktivitas dan data historis 3 tahun terakhir.",
+  },
+  {
+    tag: "Slide • PPT/PDF",
+    title: "Business Overview 1 Slide (4 Chart + 2027F)",
+    prompt:
+      "Hai Lantip! Tolong buatkan dalam 1 slide PPT dengan Judul Business Overview tampilkan chart Production, Revenue, Headcount & Productivity dengan menampilkan chart 3 tahun kebelakang 2024, 2025, 2026. Potential production forecast untuk 2027 production mining naik 20% dari 2026, Revenue naik 15%, Headcount naik -3%, Productivitynya naik 5%, sertakan juga angka kalkulasi ketika % naik dan turun ya",
+  },
+  {
     tag: "P2 • Outlook",
     title: "Prospek Mining 2027–2029 (Cited)",
     prompt: "Lantip, prospek mining 2027–2029 seperti apa untuk workforce kita?",
@@ -127,7 +143,10 @@ function makeSessionId(): string {
 }
 
 export function LantipChatWorkspace() {
+  const router = useRouter();
   const [health, setHealth] = useState<HealthPayload | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUserPayload | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
 
@@ -192,10 +211,51 @@ export function LantipChatWorkspace() {
     }
   }, []);
 
+  const fetchCurrentUser = useCallback(async () => {
+    try {
+      let res = await fetch("/api/auth/me", { cache: "no-store" });
+      if (res.status === 401) {
+        // Attempt silent JWT refresh using HttpOnly refresh cookie
+        const refRes = await fetch("/api/auth/refresh", { method: "POST" });
+        if (refRes.ok) {
+          const refData = (await refRes.json()) as { user?: AuthUserPayload };
+          if (refData.user) {
+            setCurrentUser(refData.user);
+            return;
+          }
+          res = await fetch("/api/auth/me", { cache: "no-store" });
+        } else {
+          router.replace("/login");
+          return;
+        }
+      }
+      if (res.ok) {
+        const data = (await res.json()) as { user?: AuthUserPayload };
+        if (data.user) setCurrentUser(data.user);
+      }
+    } catch {
+      // ignore transient network check error
+    }
+  }, [router]);
+
+  const handleLogout = useCallback(async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      setCurrentUser(null);
+      setLoggingOut(false);
+      router.replace("/login");
+      router.refresh();
+    }
+  }, [loggingOut, router]);
+
   useEffect(() => {
     void fetchHealth();
     void fetchSessions();
-  }, [fetchHealth, fetchSessions]);
+    void fetchCurrentUser();
+  }, [fetchHealth, fetchSessions, fetchCurrentUser]);
 
   // Global keyboard shortcut: Ctrl/Cmd + K opens SWP Data Explorer
   useEffect(() => {
@@ -456,6 +516,31 @@ export function LantipChatWorkspace() {
                   <span className="hidden sm:inline">Baru</span>
                 </button>
               )}
+
+              {currentUser && (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 pl-2 pr-1 py-1 text-xs">
+                  <UserCircle2 className="h-4 w-4 text-blue-700 shrink-0" aria-hidden="true" />
+                  <div className="hidden md:flex flex-col leading-tight pr-1">
+                    <span className="font-semibold text-slate-800 max-w-[120px] truncate">
+                      {currentUser.fullName}
+                    </span>
+                    <span className="text-[9px] font-medium text-slate-500">
+                      {currentUser.role.replace(/_/g, " ")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    disabled={loggingOut}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-blue-600 transition disabled:opacity-50"
+                    title={`Keluar (${currentUser.email})`}
+                    aria-label="Keluar dari sesi LANTIP"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Keluar</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </header>
@@ -676,8 +761,16 @@ export function LantipChatWorkspace() {
                   prompt: `Berapa productivity, Revenue, dan Headcount ${quickBu} tahun 2026?`,
                 },
                 {
-                  label: "Chart 3 Thn",
-                  prompt: `Tampilkan chart Revenue per HC ${quickBu} 3 tahun terakhir.`,
+                  label: "Chart 3 Thn (PDF/PPT)",
+                  prompt: `Tampilkan chart demography Headcount ${quickBu} 3 tahun terakhir (2024–2026) yang siap diunduh dalam bentuk PDF atau PPT.`,
+                },
+                {
+                  label: "1-Slide 4 Chart",
+                  prompt: `Buatkan dalam 1 slide PPT/PDF dengan Judul Business Overview tampilkan 4 chart terpisah Production, Revenue, Headcount & Productivity untuk ${quickBu} 3 tahun terakhir 2024, 2025, 2026 beserta angka kalkulasi % naik dan turun.`,
+                },
+                {
+                  label: "Benchmark Kompetitor",
+                  prompt: `Compare ${quickBu} dengan 3 perusahaan kompetitor pada industri yang sama dari sisi revenue, production, headcount, Revenue/HC, dan Production/HC selama 3 tahun terakhir beserta sumber laporannya.`,
                 },
                 {
                   label: "Rev vs HC",

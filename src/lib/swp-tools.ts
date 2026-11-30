@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AppDatabase } from "@/db";
 import {
   compareBusinessUnitsData,
+  generateBusinessOverviewSlideData,
   generatePortfolioVisualData,
   generateTrendChartData,
   getHcWaterfallData,
@@ -12,6 +13,7 @@ import {
 import { getIndustryOutlookData } from "./swp-outlook";
 import { getGlobalEconomyDashboard } from "./global-economy";
 import { generateSwpMacroForecast } from "./swp-forecast";
+import { benchmarkWithCompetitors } from "./swp-benchmark";
 
 /**
  * Deterministic PostgreSQL-backed SWP tools exposed to Gemini via Vercel AI SDK.
@@ -53,15 +55,15 @@ export function createLantipTools(db: AppDatabase) {
 
     generateSwpChart: tool({
       description:
-        "Generate an interactive standard SWP chart (blue column chart by default, line chart if requested, or Revenue vs HC combo chart) for a single Business Unit across a time range.",
+        "Generate an interactive standard SWP chart (blue column chart by default, line chart if requested, or Revenue vs HC combo chart) for a single Business Unit across a time range (e.g., 3-year demography 2024–2026), with flexible PDF and PPTX export support.",
       parameters: z.object({
         buQuery: z
           .string()
           .describe('Business Unit name or code (e.g., "Bunga Batu Bara", "Bank Milik Kita").'),
         metric: z
-          .enum(["headcount", "revenue", "productivity", "revenue_vs_hc"])
+          .enum(["headcount", "revenue", "productivity", "revenue_vs_hc", "production"])
           .describe(
-            'Metric to visualize: "headcount" (HC), "revenue" (Rp triliun), "productivity" (Revenue per HC in Rp miliar/HC), or "revenue_vs_hc" (dual-axis trend).'
+            'Metric to visualize: "headcount" (HC), "revenue" (Rp triliun), "productivity" (Revenue per HC in Rp miliar/HC), "revenue_vs_hc" (2-panel / dual-axis trend), or "production" (raw business output).'
           ),
         startYear: z.number().int().min(2020).max(2030).optional(),
         endYear: z.number().int().min(2020).max(2030).optional(),
@@ -76,8 +78,85 @@ export function createLantipTools(db: AppDatabase) {
           .enum(["column", "line", "combo"])
           .optional()
           .describe('Default is "column" (standard SWP blue columns). Use "line" only if requested, or "combo" for revenue_vs_hc.'),
+        preferredExportFormat: z
+          .enum(["pptx", "pdf", "both"])
+          .optional()
+          .describe('Export highlight preference when user asks for PDF or PPT/PowerPoint ("pdf", "pptx", or "both"). Both PDF and PPTX are always available.'),
       }),
       execute: async (params) => generateTrendChartData(db, params),
+    }),
+
+    generateBusinessOverviewSlide: tool({
+      description:
+        "Build a 1-slide Executive Business Overview containing 4 SEPARATE demography charts (Production, Revenue, Headcount, and Productivity) side-by-side in a 2x2 slide layout for a Business Unit, an industry (e.g., Mining = BBB + GMR), or the full portfolio across a 3-year window (e.g., 2024–2026), with optional custom next-year forecast percentage adjustments (e.g., 2027 Production +20%, Revenue +15%, Headcount -3%, Productivity +5%) and full deterministic up/down % calculation formulas. Flexibly exportable to both 1-slide PPTX (.pptx) and PDF (.pdf).",
+      parameters: z.object({
+        slideTitle: z
+          .string()
+          .optional()
+          .describe('Custom executive slide title (e.g., "Business Overview"). Defaults to "Business Overview".'),
+        buQuery: z
+          .string()
+          .optional()
+          .describe('Optional specific Business Unit name/code (e.g., "Bunga Batu Bara", "Bank Milik Kita"). Omit when targeting an industry like Mining or all BUs.'),
+        industry: z
+          .string()
+          .optional()
+          .describe('Optional industry filter (e.g., "Mining", "Coal Mining", "Nickel", "Banking", "Insurance", "Petrochemical", "Renewable Energy", "Trading", "Education").'),
+        years: z
+          .array(z.number().int().min(2020).max(2030))
+          .optional()
+          .describe("Explicit historical years to show (e.g., [2024, 2025, 2026])."),
+        startYear: z.number().int().min(2020).max(2030).optional(),
+        endYear: z.number().int().min(2020).max(2030).optional(),
+        lastNYears: z
+          .number()
+          .int()
+          .min(2)
+          .max(7)
+          .optional()
+          .describe('Defaults to 3 (last 3 years: 2024, 2025, 2026).'),
+        forecastYear: z
+          .number()
+          .int()
+          .min(2027)
+          .max(2035)
+          .optional()
+          .describe("Target forecast year when percentage adjustments are provided (e.g., 2027)."),
+        forecastAdjustments: z
+          .object({
+            productionPct: z
+              .number()
+              .min(-99)
+              .max(500)
+              .optional()
+              .describe("Percentage change for Production vs baseline year (positive = increase, e.g., 20 for +20%; negative = decrease, e.g., -5 for -5%)."),
+            revenuePct: z
+              .number()
+              .min(-99)
+              .max(500)
+              .optional()
+              .describe("Percentage change for Revenue vs baseline year (e.g., 15 for +15%)."),
+            headcountPct: z
+              .number()
+              .min(-99)
+              .max(500)
+              .optional()
+              .describe("Percentage change for Headcount vs baseline year (e.g., -3 for -3% / naik -3%)."),
+            productivityPct: z
+              .number()
+              .min(-99)
+              .max(500)
+              .optional()
+              .describe("Optional explicit percentage change for Productivity (Revenue/HC) vs baseline year (e.g., 5 for +5%). If omitted when Revenue/HC are forecasted, derived automatically."),
+          })
+          .optional()
+          .describe("User-specified scenario forecast percentage adjustments applied to the latest baseline year (e.g., FY2026)."),
+        preferredExportFormat: z
+          .enum(["pptx", "pdf", "both"])
+          .optional()
+          .describe('Preferred download format highlighted in UI ("pptx" for 1-slide PowerPoint, "pdf" for PDF, or "both"). Both PPTX and PDF buttons are always rendered.'),
+      }),
+      execute: async (params) => generateBusinessOverviewSlideData(db, params),
     }),
 
     compareBusinessUnits: tool({
@@ -215,6 +294,36 @@ export function createLantipTools(db: AppDatabase) {
         "Retrieve live-synced global economic indicators and 2026–2030 official projections stored in PostgreSQL from IMF WEO DataMapper API v1 (GDP growth, CPI inflation, unemployment for Indonesia, World, China, India, USA) and World Bank Open Data API v2 (USD/IDR FX, lending rate) along with official API & portal source URLs.",
       parameters: z.object({}),
       execute: async () => getGlobalEconomyDashboard(db),
+    }),
+
+    benchmarkCompetitors: tool({
+      description:
+        "Benchmark an internal Business Unit against verified same-industry external public competitors (IDX / Audited Annual Reports in PostgreSQL competitor_benchmarks) across 3-year historical data (FY2022–FY2024). Returns Revenue, Production/Business Output, Total Headcount, Revenue/HC, Production/HC, peer medians, target ranks, comparison table, interactive multi-metric chart, deterministic key insights, and mandatory source + fiscal year citations (zero AI assumptions).",
+      parameters: z.object({
+        buQuery: z
+          .string()
+          .describe('Target internal Business Unit name or code (e.g., "Bunga Batu Bara", "BBB", "Bank Milik Kita", "Nickel Permata Mandiri").'),
+        competitorQueries: z
+          .array(z.string())
+          .optional()
+          .describe('Optional specific competitor tickers or names to compare (e.g., ["PTBA", "ITMG", "BYAN"] or ["BBCA", "BMRI", "BBRI"]). Omit to auto-select top same-industry peers.'),
+        peerCount: z
+          .number()
+          .int()
+          .min(1)
+          .max(6)
+          .optional()
+          .describe("Number of external same-industry competitors to include when competitorQueries is omitted (default 3, e.g., 3 perusahaan mining lainnya)."),
+        years: z
+          .array(z.number().int().min(2020).max(2026))
+          .optional()
+          .describe("Optional specific fiscal years to compare (defaults to latest 3 overlapping verified years, e.g., [2022, 2023, 2024])."),
+        includeInternalPeers: z
+          .boolean()
+          .optional()
+          .describe("Set true to also include same-industry internal sibling BUs alongside external peers."),
+      }),
+      execute: async (params) => benchmarkWithCompetitors(db, params),
     }),
   };
 }
