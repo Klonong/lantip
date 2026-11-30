@@ -85,7 +85,7 @@ describe("LANTIP Phase 5 — Session Persistence, Performance Code-Splitting & W
       );
       expect(createRes.status).toBe(201);
 
-      const listRes = await listRoute();
+      const listRes = await listRoute(new Request("http://localhost/api/chat/sessions"));
       expect(listRes.status).toBe(200);
       const listBody = await listRes.json();
       expect(listBody.sessions.some((s: { id: string }) => s.id === "api-sess-1")).toBe(true);

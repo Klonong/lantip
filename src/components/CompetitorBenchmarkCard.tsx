@@ -20,6 +20,7 @@ import type {
   BenchmarkMetricKey,
   CompetitorBenchmarkSpec,
   CompetitorYearMetrics,
+  SwpDeckMode,
 } from "@/lib/types";
 import { buildBenchmarkExportChartSpec, SWP_COLORS } from "@/lib/chart-specs";
 
@@ -75,7 +76,9 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
   const [activeMetric, setActiveMetric] = useState<BenchmarkMetricKey>("revenue_per_hc");
   const [chartMode, setChartMode] = useState<"snapshot" | "trend3y">("snapshot");
   const [tableTab, setTableTab] = useState<"latest" | "history">("latest");
-  const [exportingFormat, setExportingFormat] = useState<"pptx" | "pdf" | null>(null);
+  const [exportingKey, setExportingKey] = useState<
+    "pptx-single" | "pdf-single" | "pptx-deck" | "pdf-deck" | null
+  >(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const activeUnit = useMemo(() => {
@@ -288,9 +291,13 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
     };
   }, [echartsOption]);
 
-  const handleExport = async (format: "pptx" | "pdf") => {
-    if (exportingFormat) return;
-    setExportingFormat(format);
+  const handleExport = async (
+    format: "pptx" | "pdf",
+    deckMode: SwpDeckMode = "single_slide"
+  ) => {
+    if (exportingKey) return;
+    const key = `${format}-${deckMode === "executive_deck" ? "deck" : "single"}` as const;
+    setExportingKey(key);
     setExportError(null);
     try {
       const exportSpec = buildBenchmarkExportChartSpec(spec, activeMetric);
@@ -316,8 +323,8 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(
             includeImages && Object.keys(chartImages).length > 0
-              ? { format, spec: exportSpec, chartImages }
-              : { format, spec: exportSpec }
+              ? { format, deckMode, spec: exportSpec, chartImages }
+              : { format, deckMode, spec: exportSpec }
           ),
         });
 
@@ -341,7 +348,8 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `lantip-benchmark-${spec.targetBuCode.toLowerCase()}-${activeMetric}.${format}`;
+      const deckSuffix = deckMode === "executive_deck" ? "-deck" : "";
+      link.download = `lantip-benchmark-${spec.targetBuCode.toLowerCase()}-${activeMetric}${deckSuffix}.${format}`;
       link.style.display = "none";
       document.body.appendChild(link);
       link.click();
@@ -350,7 +358,7 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
     } catch (err) {
       setExportError(err instanceof Error ? err.message : `Gagal export ${format.toUpperCase()}.`);
     } finally {
-      setExportingFormat(null);
+      setExportingKey(null);
     }
   };
 
@@ -437,12 +445,12 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void handleExport("pptx")}
-            disabled={exportingFormat !== null}
+            onClick={() => void handleExport("pptx", "single_slide")}
+            disabled={exportingKey !== null}
             className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 transition disabled:opacity-50"
-            title="Unduh chart benchmark sebagai PowerPoint (.pptx)"
+            title="Unduh chart benchmark sebagai 1-Slide PowerPoint (.pptx)"
           >
-            {exportingFormat === "pptx" ? (
+            {exportingKey === "pptx-single" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
               <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
@@ -451,17 +459,45 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
           </button>
           <button
             type="button"
-            onClick={() => void handleExport("pdf")}
-            disabled={exportingFormat !== null}
+            onClick={() => void handleExport("pdf", "single_slide")}
+            disabled={exportingKey !== null}
             className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 transition disabled:opacity-50"
-            title="Unduh chart benchmark sebagai PDF (.pdf)"
+            title="Unduh chart benchmark sebagai 1-Slide PDF (.pdf)"
           >
-            {exportingFormat === "pdf" ? (
+            {exportingKey === "pdf-single" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
               <FileText className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExport("pptx", "executive_deck")}
+            disabled={exportingKey !== null}
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 transition disabled:opacity-50"
+            title="Unduh Executive Deck 4-Slide PowerPoint (.pptx): Cover, Visual Benchmark, Tabel Perbandingan, Provenance & Governance"
+          >
+            {exportingKey === "pptx-deck" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            4-Slide PPT
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExport("pdf", "executive_deck")}
+            disabled={exportingKey !== null}
+            className="inline-flex items-center gap-1 rounded-lg border border-purple-200 bg-purple-50 px-2 py-1 text-[11px] font-semibold text-purple-800 hover:bg-purple-100 transition disabled:opacity-50"
+            title="Unduh Executive Deck 4-Slide PDF (.pdf): Cover, Visual Benchmark, Tabel Perbandingan, Provenance & Governance"
+          >
+            {exportingKey === "pdf-deck" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            4-Slide PDF
           </button>
           <button
             type="button"

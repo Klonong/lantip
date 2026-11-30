@@ -5,6 +5,7 @@ import { ensureMasterDataSeeded } from "@/lib/swp-analytics";
 import { ensureOutlookSourcesSeeded } from "@/lib/swp-outlook";
 import { ensureGlobalEconomySeeded } from "@/lib/global-economy";
 import { appendChatTurn } from "@/lib/chat-sessions";
+import { getAuthenticatedUserFromRequest } from "@/lib/auth";
 import { createLantipGoogleProvider, getConfiguredGeminiModel } from "@/lib/gemini-client";
 import { loadLantipSystemPrompt } from "@/lib/prompt-loader";
 import { createLantipTools } from "@/lib/swp-tools";
@@ -100,6 +101,8 @@ export async function POST(req: Request) {
     await ensureOutlookSourcesSeeded(conn.db);
     await ensureGlobalEconomySeeded(conn.db);
 
+    const authUser = await getAuthenticatedUserFromRequest(conn.db, req);
+
     const google = createLantipGoogleProvider(apiKey);
     const modelName = getConfiguredGeminiModel();
     const systemPrompt = loadLantipSystemPrompt();
@@ -137,6 +140,7 @@ export async function POST(req: Request) {
             );
             await appendChatTurn(conn.db, {
               sessionId,
+              userId: authUser?.id ?? null,
               userContent: lastUserText,
               assistantContent: event.text,
               toolPayloads: toolResults.length > 0 ? toolResults : null,
@@ -152,7 +156,7 @@ export async function POST(req: Request) {
 
         await recordAuditLog(conn.db, {
           correlationId,
-          actor: "swp-chat-user",
+          actor: authUser?.email ?? "swp-chat-user",
           action: "CHAT_COMPLETION",
           resourceType: "chat_session",
           resourceId: sessionId || null,

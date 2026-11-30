@@ -29,16 +29,17 @@ describe("LANTIP Phase 5 Backend — Security, Rate Limiting, Migrations, Cache 
         "0005_seed_swp_master.sql",
         "0006_competitor_benchmarks.sql",
         "0007_auth_users_jwt.sql",
+        "0008_chat_session_owner.sql",
       ]);
 
       // Cached hot-path skips immediately
       const cached = await runMigrations(conn);
       expect(cached.applied).toEqual([]);
 
-      // Forced DB recheck sees all 7 already registered in schema_migrations
+      // Forced DB recheck sees all 8 already registered in schema_migrations
       const recheck = await runMigrations(conn, { forceRecheck: true });
       expect(recheck.applied).toEqual([]);
-      expect(recheck.skipped).toHaveLength(7);
+      expect(recheck.skipped).toHaveLength(8);
 
       const ping = await conn.ping();
       expect(ping.ok).toBe(true);
@@ -250,7 +251,7 @@ describe("LANTIP Phase 5 Backend — Security, Rate Limiting, Migrations, Cache 
     expect(healthRes.status).toBe(200);
     expect(healthRes.headers.get("x-correlation-id")).toBe("corr-health-01");
     const health = await healthRes.json();
-    expect(health.database.appliedMigrations).toHaveLength(7);
+    expect(health.database.appliedMigrations).toHaveLength(8);
     expect(health.database.hcMovementsCount).toBe(2);
     expect(health.database.auditLogsCount).toBeGreaterThanOrEqual(2);
     expect(health.security.adminAuthMode).toBe("enforced");

@@ -22,6 +22,7 @@ import type {
   BusinessOverviewPanelSpec,
   SmallMultiplePanel,
   SwpChartSpec,
+  SwpDeckMode,
 } from "@/lib/types";
 import { INDUSTRY_VISUAL_ENCODING, SWP_COLORS } from "@/lib/chart-specs";
 
@@ -516,7 +517,9 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
   const [comboMode, setComboMode] = useState<"stacked" | "indexed" | "dual">("stacked");
   const [useSharedScale, setUseSharedScale] = useState(true);
   const [cvdPatternMode, setCvdPatternMode] = useState(false);
-  const [exportingFormat, setExportingFormat] = useState<"pptx" | "pdf" | null>(null);
+  const [exportingKey, setExportingKey] = useState<
+    "pptx-single" | "pdf-single" | "pptx-deck" | "pdf-deck" | null
+  >(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const registerPanelChart = React.useCallback(
@@ -1447,9 +1450,13 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
    * Flexible Slide Export to Real PowerPoint (.pptx) or Widescreen Landscape PDF (.pdf)
    * Works on ALL SWP charts (3-year demography charts, comparisons, AND 4-chart 1-slide Business Overview).
    */
-  const handleExportSlideDocument = async (format: "pptx" | "pdf") => {
-    if (exportingFormat) return;
-    setExportingFormat(format);
+  const handleExportSlideDocument = async (
+    format: "pptx" | "pdf",
+    deckMode: SwpDeckMode = "single_slide"
+  ) => {
+    if (exportingKey) return;
+    const key = `${format}-${deckMode === "executive_deck" ? "deck" : "single"}` as const;
+    setExportingKey(key);
     setExportError(null);
 
     try {
@@ -1494,8 +1501,8 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(
             includeImages && Object.keys(chartImages).length > 0
-              ? { format, spec, chartImages }
-              : { format, spec }
+              ? { format, deckMode, spec, chartImages }
+              : { format, deckMode, spec }
           ),
         });
 
@@ -1523,7 +1530,8 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .slice(0, 60);
-      const filename = match?.[1] ?? `lantip-${safeName}.${format}`;
+      const deckSuffix = deckMode === "executive_deck" ? "-deck" : "";
+      const filename = match?.[1] ?? `lantip-${safeName}${deckSuffix}.${format}`;
 
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -1537,7 +1545,7 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
     } catch (err) {
       setExportError(err instanceof Error ? err.message : `Gagal export ${format.toUpperCase()}.`);
     } finally {
-      setExportingFormat(null);
+      setExportingKey(null);
     }
   };
 
@@ -1962,19 +1970,20 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
             {viewMode === "chart" ? (isBusinessOverviewSlide ? "Tabel Kalkulasi" : "Tabel") : "Grafik"}
           </button>
 
-          {/* Flexible Slide Export: PowerPoint (.pptx) & PDF (.pdf) available on ALL charts */}
+          {/* Flexible Slide Export: 1-Slide AND 4-5 Slide Executive Deck (.pptx & .pdf) */}
           <button
             type="button"
-            onClick={() => void handleExportSlideDocument("pptx")}
-            disabled={exportingFormat !== null}
+            onClick={() => void handleExportSlideDocument("pptx", "single_slide")}
+            disabled={exportingKey !== null}
             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
-              spec.preferredExportFormat === "pptx" || isBusinessOverviewSlide
+              spec.preferredDeckMode !== "executive_deck" &&
+              (spec.preferredExportFormat === "pptx" || isBusinessOverviewSlide)
                 ? "border-blue-600 bg-blue-600 text-white hover:bg-blue-700 shadow-2xs"
                 : "border-blue-200 bg-blue-50/80 text-blue-800 hover:bg-blue-100"
             }`}
             title="Unduh sebagai 1-Slide PowerPoint (.pptx) yang dapat diedit"
           >
-            {exportingFormat === "pptx" ? (
+            {exportingKey === "pptx-single" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
               <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1984,21 +1993,67 @@ export function SwpChartCard({ spec, compact = false }: SwpChartCardProps) {
 
           <button
             type="button"
-            onClick={() => void handleExportSlideDocument("pdf")}
-            disabled={exportingFormat !== null}
+            onClick={() => void handleExportSlideDocument("pdf", "single_slide")}
+            disabled={exportingKey !== null}
             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
-              spec.preferredExportFormat === "pdf"
+              spec.preferredDeckMode !== "executive_deck" && spec.preferredExportFormat === "pdf"
                 ? "border-rose-600 bg-rose-600 text-white hover:bg-rose-700 shadow-2xs"
                 : "border-rose-200 bg-rose-50/70 text-rose-800 hover:bg-rose-100"
             }`}
-            title="Unduh sebagai Slide PDF Landscape (.pdf)"
+            title="Unduh sebagai 1-Slide PDF Landscape (.pdf)"
           >
-            {exportingFormat === "pdf" ? (
+            {exportingKey === "pdf-single" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
               <FileText className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             PDF
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportSlideDocument("pptx", "executive_deck")}
+            disabled={exportingKey !== null}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+              spec.preferredDeckMode === "executive_deck" && spec.preferredExportFormat !== "pdf"
+                ? "border-indigo-700 bg-indigo-700 text-white hover:bg-indigo-800 shadow-2xs"
+                : "border-indigo-200 bg-indigo-50/80 text-indigo-800 hover:bg-indigo-100"
+            }`}
+            title={
+              isBusinessOverviewSlide
+                ? "Unduh Executive Deck 5-Slide PowerPoint (.pptx): Cover KPI, Dashboard 2×2, Deep Dive Production & Revenue, Deep Dive HC & Productivity, Audit & Governance"
+                : "Unduh Executive Deck 4-Slide PowerPoint (.pptx): Cover, Visual Utama, Tabel Data, Provenance & Governance"
+            }
+          >
+            {exportingKey === "pptx-deck" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {isBusinessOverviewSlide ? "5-Slide PPT" : "4-Slide PPT"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportSlideDocument("pdf", "executive_deck")}
+            disabled={exportingKey !== null}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+              spec.preferredDeckMode === "executive_deck" && spec.preferredExportFormat === "pdf"
+                ? "border-purple-700 bg-purple-700 text-white hover:bg-purple-800 shadow-2xs"
+                : "border-purple-200 bg-purple-50/80 text-purple-800 hover:bg-purple-100"
+            }`}
+            title={
+              isBusinessOverviewSlide
+                ? "Unduh Executive Deck 5-Slide PDF (.pdf): Cover KPI, Dashboard 2×2, Deep Dive Production & Revenue, Deep Dive HC & Productivity, Audit & Governance"
+                : "Unduh Executive Deck 4-Slide PDF (.pdf): Cover, Visual Utama, Tabel Data, Provenance & Governance"
+            }
+          >
+            {exportingKey === "pdf-deck" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {isBusinessOverviewSlide ? "5-Slide PDF" : "4-Slide PDF"}
           </button>
 
           {viewMode === "chart" && (

@@ -31,6 +31,7 @@ import type {
   ProvenanceMetadata,
   SuggestedQuestion,
   SwpChartSpec,
+  SwpDeckMode,
   SwpExportFormat,
   WaterfallStep,
 } from "./types";
@@ -407,6 +408,7 @@ export async function generateTrendChartData(
     lastNYears?: number;
     chartType?: "column" | "line" | "combo";
     preferredExportFormat?: SwpExportFormat;
+    deckMode?: SwpDeckMode;
   }
 ): Promise<{
   found: boolean;
@@ -469,6 +471,7 @@ export async function generateTrendChartData(
     rows,
     chartType: params.chartType,
     preferredExportFormat: params.preferredExportFormat ?? "both",
+    preferredDeckMode: params.deckMode,
     provenance,
   });
 
@@ -1099,6 +1102,7 @@ export async function generateBusinessOverviewSlideData(
       productivityPct?: number;
     };
     preferredExportFormat?: SwpExportFormat;
+    deckMode?: SwpDeckMode;
   }
 ) {
   let buIds: number[] | undefined;
@@ -1263,6 +1267,7 @@ export async function generateBusinessOverviewSlideData(
     forecastYear: params.forecastYear,
     forecastAdjustments: params.forecastAdjustments,
     preferredExportFormat: params.preferredExportFormat ?? "both",
+    preferredDeckMode: params.deckMode,
     provenance,
   });
 
@@ -1276,6 +1281,7 @@ export async function generateBusinessOverviewSlideData(
     historicalYears: overview.historicalYears,
     forecastYear: overview.forecastYear ?? null,
     preferredExportFormat: chart.preferredExportFormat,
+    preferredDeckMode: chart.preferredDeckMode ?? "single_slide",
     metricsBreakdown: overview.panels.map((p) => ({
       metric: p.title,
       unit: p.unit,

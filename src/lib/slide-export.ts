@@ -1,7 +1,11 @@
 import PptxGenJS from "pptxgenjs";
 import JSZip from "jszip";
 import { jsPDF } from "jspdf";
-import type { BusinessOverviewPanelSpec, SwpChartSpec } from "./types";
+import type { BusinessOverviewPanelSpec, SwpChartSpec, SwpDeckMode } from "./types";
+import {
+  buildPdfExecutiveDeck,
+  buildPptxExecutiveDeck,
+} from "./executive-deck-export";
 
 const HEX_STRIP = (hex: string) => hex.replace(/^#/, "").toUpperCase();
 
@@ -32,14 +36,19 @@ function pdfSafeText(text: string): string {
     .replace(/[^\x20-\xFF]/g, " ");
 }
 
-export function buildExportFilename(spec: SwpChartSpec, format: "pptx" | "pdf"): string {
+export function buildExportFilename(
+  spec: SwpChartSpec,
+  format: "pptx" | "pdf",
+  deckMode: SwpDeckMode = "single_slide"
+): string {
   const baseTitle = spec.businessOverview?.slideTitle ?? spec.title;
   const slug = baseTitle
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 60);
-  return `lantip-${slug || "swp-chart"}.${format}`;
+  const suffix = deckMode === "executive_deck" ? "-deck" : "";
+  return `lantip-${slug || "swp-chart"}${suffix}.${format}`;
 }
 
 function buildPanelYoYSummary(panel: BusinessOverviewPanelSpec): string {
@@ -193,7 +202,8 @@ async function sanitizePptxCharts(
  */
 export async function generatePptxBuffer(
   spec: SwpChartSpec,
-  chartImages?: Record<string, string>
+  chartImages?: Record<string, string>,
+  options?: { deckMode?: SwpDeckMode }
 ): Promise<Buffer> {
   const pres = new PptxGenJS();
   pres.layout = "LAYOUT_WIDE"; // 13.333 x 7.5 in
@@ -203,6 +213,14 @@ export async function generatePptxBuffer(
   pres.title = spec.businessOverview?.slideTitle ?? spec.title;
 
   const perChartPointColors: Array<Array<{ idx: number; hex: string }>> = [];
+  const deckMode = options?.deckMode ?? spec.preferredDeckMode ?? "single_slide";
+
+  if (deckMode === "executive_deck") {
+    buildPptxExecutiveDeck(pres, spec, perChartPointColors, chartImages);
+    const out = await pres.write({ outputType: "nodebuffer" });
+    const rawBuffer = Buffer.isBuffer(out) ? out : Buffer.from(out as Uint8Array);
+    return sanitizePptxCharts(rawBuffer, perChartPointColors);
+  }
 
   const slide = pres.addSlide();
   slide.background = { color: "FFFFFF" };
@@ -794,7 +812,8 @@ function drawVectorColumnChartPdf(
  */
 export async function generatePdfBuffer(
   spec: SwpChartSpec,
-  chartImages?: Record<string, string>
+  chartImages?: Record<string, string>,
+  options?: { deckMode?: SwpDeckMode }
 ): Promise<Buffer> {
   // 16:9 widescreen slide dimensions in mm (297mm x 167.06mm)
   const pageW = 297;
@@ -810,6 +829,13 @@ export async function generatePdfBuffer(
     subject: pdfSafeText(spec.provenance.period),
     author: "LANTIP SWP AI",
   });
+
+  const deckMode = options?.deckMode ?? spec.preferredDeckMode ?? "single_slide";
+  if (deckMode === "executive_deck") {
+    buildPdfExecutiveDeck(doc, spec, drawVectorColumnChartPdf, chartImages);
+    const arrayBuffer = doc.output("arraybuffer");
+    return Buffer.from(arrayBuffer);
+  }
 
   // White background + Top corporate blue accent bar
   doc.setFillColor(255, 255, 255);

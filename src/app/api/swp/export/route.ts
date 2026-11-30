@@ -18,6 +18,7 @@ export const maxDuration = 30;
 
 const exportRequestSchema = z.object({
   format: z.enum(["pptx", "pdf"]),
+  deckMode: z.enum(["single_slide", "executive_deck"]).optional(),
   spec: z
     .object({
       id: z.string().min(1).optional().default("swp-chart"),
@@ -107,14 +108,15 @@ export async function POST(req: Request) {
       });
     }
 
-    const { format, chartImages } = parsed.data;
+    const { format, chartImages, deckMode } = parsed.data;
     const spec = parsed.data.spec as unknown as SwpChartSpec;
-    const filename = buildExportFilename(spec, format);
+    const resolvedDeckMode = deckMode ?? spec.preferredDeckMode ?? "single_slide";
+    const filename = buildExportFilename(spec, format, resolvedDeckMode);
 
     const buffer =
       format === "pptx"
-        ? await generatePptxBuffer(spec, chartImages)
-        : await generatePdfBuffer(spec, chartImages);
+        ? await generatePptxBuffer(spec, chartImages, { deckMode: resolvedDeckMode })
+        : await generatePdfBuffer(spec, chartImages, { deckMode: resolvedDeckMode });
 
     const contentType =
       format === "pptx"
@@ -124,6 +126,7 @@ export async function POST(req: Request) {
     logStructured("info", "swp_slide_exported", {
       correlationId,
       format,
+      deckMode: resolvedDeckMode,
       chartKind: spec.kind,
       bytes: buffer.length,
     });

@@ -16,27 +16,6 @@ import {
   UserPlus,
 } from "lucide-react";
 
-const DEMO_ACCOUNTS = [
-  {
-    label: "SWP Sr Expert",
-    role: "Owner",
-    email: "swp.expert@lantip.local",
-    pass: "LantipSwp2027!",
-  },
-  {
-    label: "OE Division Head",
-    role: "Approver",
-    email: "oe.head@lantip.local",
-    pass: "LantipHead2027!",
-  },
-  {
-    label: "HR Analyst",
-    role: "Analyst",
-    email: "analyst@lantip.local",
-    pass: "LantipUser2027!",
-  },
-];
-
 function safeNextPath(raw: string | null): string {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/login")) {
     return "/";
@@ -50,7 +29,7 @@ function LoginFormContent() {
   const nextUrl = safeNextPath(searchParams.get("next"));
 
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("swp.expert@lantip.local");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [department, setDepartment] = useState("Corporate HR / Organization Effectiveness");
@@ -95,13 +74,6 @@ function LoginFormContent() {
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const applyDemoAccount = (demoEmail: string, demoPass: string) => {
-    setMode("login");
-    setEmail(demoEmail);
-    setPassword(demoPass);
-    setError(null);
   };
 
   return (
@@ -286,33 +258,6 @@ function LoginFormContent() {
               )}
             </button>
           </form>
-
-          {/* Pilot Quick-Fill Demo Accounts */}
-          {mode === "login" && (
-            <div className="border-t border-slate-100 pt-4 space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Akun Pilot (Klik untuk isi otomatis)
-              </div>
-              <div className="grid grid-cols-1 gap-1.5">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.email}
-                    type="button"
-                    onClick={() => applyDemoAccount(acc.email, acc.pass)}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-left text-xs hover:border-blue-300 hover:bg-blue-50/50 transition"
-                  >
-                    <div>
-                      <div className="font-semibold text-slate-800">{acc.label}</div>
-                      <div className="text-[10px] text-slate-500 font-mono">{acc.email}</div>
-                    </div>
-                    <span className="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
-                      {acc.role}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Security Architecture Note */}

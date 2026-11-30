@@ -67,15 +67,30 @@ describe("LANTIP — JWT Authentication, Refresh Rotation, Brute-Force Lockout &
     expect((await verifyRefreshToken(refresh.token))?.userId).toBe("u-1");
   });
 
-  it("supports seeded pilot login, refresh token rotation, reuse attack detection, and logout revocation", async () => {
-    // 1. Authenticate seeded pilot SWP Sr Expert
-    const login = await authenticateUser(conn.db, {
+  it("has zero hardcoded pilot accounts on a fresh DB and supports register, login, refresh rotation, reuse detection & logout", async () => {
+    // 0. Fresh database must NOT auto-seed hardcoded pilot/demo accounts
+    const ghostLogin = await authenticateUser(conn.db, {
       email: "swp.expert@lantip.local",
       password: "LantipSwp2027!",
     });
+    expect(ghostLogin.ok).toBe(false);
+    if (!ghostLogin.ok) expect(ghostLogin.code).toBe("INVALID_CREDENTIALS");
+
+    // 1. Register a real user and authenticate
+    const reg = await registerUser(conn.db, {
+      email: "user.one@company.co.id",
+      password: "StrongPassword2027!",
+      fullName: "User One",
+    });
+    expect(reg.ok).toBe(true);
+
+    const login = await authenticateUser(conn.db, {
+      email: "user.one@company.co.id",
+      password: "StrongPassword2027!",
+    });
     expect(login.ok).toBe(true);
     if (!login.ok) return;
-    expect(login.user.role).toBe("SWP_SR_EXPERT");
+    expect(login.user.role).toBe("HR_ANALYST");
     expect(await verifyAccessToken(login.accessToken)).not.toBeNull();
 
     // 2. Rotate refresh token -> issues new pair and revokes old refresh token
@@ -103,8 +118,8 @@ describe("LANTIP — JWT Authentication, Refresh Rotation, Brute-Force Lockout &
 
     // 4. Fresh login + explicit logout revocation
     const login2 = await authenticateUser(conn.db, {
-      email: "oe.head@lantip.local",
-      password: "LantipHead2027!",
+      email: "user.one@company.co.id",
+      password: "StrongPassword2027!",
     });
     expect(login2.ok).toBe(true);
     if (!login2.ok) return;
@@ -154,23 +169,37 @@ describe("LANTIP — JWT Authentication, Refresh Rotation, Brute-Force Lockout &
     if (!whileLocked.ok) expect(whileLocked.status).toBe(423);
   });
 
-  it("serves live /api/auth/login, /api/auth/me (Bearer & Cookie), /api/auth/refresh, and /api/auth/logout routes", async () => {
+  it("serves live /api/auth/register, /api/auth/login, /api/auth/me (Bearer & Cookie), /api/auth/refresh, and /api/auth/logout routes", async () => {
     process.env.DB_MODE = "pglite";
     process.env.PGLITE_DATA_DIR = "memory://";
     resetDbConnectionCache();
 
+    const { POST: registerPost } = await import("@/app/api/auth/register/route");
     const { POST: loginPost } = await import("@/app/api/auth/login/route");
     const { GET: meGet } = await import("@/app/api/auth/me/route");
     const { POST: refreshPost } = await import("@/app/api/auth/refresh/route");
     const { POST: logoutPost } = await import("@/app/api/auth/logout/route");
+
+    const regRes = await registerPost(
+      new Request("http://localhost/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "hr.lead@company.co.id",
+          fullName: "HR Lead",
+          password: "SecurePassword2027",
+        }),
+      })
+    );
+    expect(regRes.status).toBe(201);
 
     const loginRes = await loginPost(
       new Request("http://localhost/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          email: "swp.expert@lantip.local",
-          password: "LantipSwp2027!",
+          email: "hr.lead@company.co.id",
+          password: "SecurePassword2027",
         }),
       })
     );
@@ -181,7 +210,7 @@ describe("LANTIP — JWT Authentication, Refresh Rotation, Brute-Force Lockout &
       user: { email: string; role: string };
     };
     expect(loginBody.ok).toBe(true);
-    expect(loginBody.user.role).toBe("SWP_SR_EXPERT");
+    expect(loginBody.user.role).toBe("HR_ANALYST");
     expect(loginBody.accessToken.split(".")).toHaveLength(3);
 
     const setCookies = loginRes.headers.getSetCookie();
@@ -197,7 +226,7 @@ describe("LANTIP — JWT Authentication, Refresh Rotation, Brute-Force Lockout &
     );
     expect(meBearerRes.status).toBe(200);
     const meBearerBody = await meBearerRes.json();
-    expect(meBearerBody.user.email).toBe("swp.expert@lantip.local");
+    expect(meBearerBody.user.email).toBe("hr.lead@company.co.id");
 
     // 2. GET /api/auth/me via HttpOnly cookie
     const cookieHeader = setCookies.map((c) => c.split(";")[0]).join("; ");
@@ -230,5 +259,116 @@ describe("LANTIP — JWT Authentication, Refresh Rotation, Brute-Force Lockout &
     );
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.headers.getSetCookie().some((c) => c.includes("Max-Age=0"))).toBe(true);
+  });
+
+  it("isolates chat history strictly per account and blocks cross-account IDOR read/delete", async () => {
+    process.env.DB_MODE = "pglite";
+    process.env.PGLITE_DATA_DIR = "memory://";
+    resetDbConnectionCache();
+
+    const { POST: registerPost } = await import("@/app/api/auth/register/route");
+    const { GET: listSessions, POST: createSession } = await import("@/app/api/chat/sessions/route");
+    const { GET: getSession, DELETE: deleteSession } = await import(
+      "@/app/api/chat/sessions/[id]/route"
+    );
+
+    // Register User A & User B
+    const regA = await registerPost(
+      new Request("http://localhost/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "alice@company.co.id",
+          fullName: "Alice",
+          password: "AlicePassword2027",
+        }),
+      })
+    );
+    const bodyA = (await regA.json()) as { accessToken: string };
+
+    const regB = await registerPost(
+      new Request("http://localhost/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "bob@company.co.id",
+          fullName: "Bob",
+          password: "BobPassword2027",
+        }),
+      })
+    );
+    const bodyB = (await regB.json()) as { accessToken: string };
+
+    // Create 1 session for Alice and 1 session for Bob
+    const sessARes = await createSession(
+      new Request("http://localhost/api/chat/sessions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${bodyA.accessToken}`,
+        },
+        body: JSON.stringify({ id: "sess-alice-1", title: "Alice Confidential SWP" }),
+      })
+    );
+    expect(sessARes.status).toBe(201);
+
+    const sessBRes = await createSession(
+      new Request("http://localhost/api/chat/sessions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${bodyB.accessToken}`,
+        },
+        body: JSON.stringify({ id: "sess-bob-1", title: "Bob Confidential SWP" }),
+      })
+    );
+    expect(sessBRes.status).toBe(201);
+
+    // Alice ONLY sees her own session
+    const listA = await (
+      await listSessions(
+        new Request("http://localhost/api/chat/sessions", {
+          headers: { Authorization: `Bearer ${bodyA.accessToken}` },
+        })
+      )
+    ).json();
+    expect(listA.sessions.map((s: { id: string }) => s.id)).toEqual(["sess-alice-1"]);
+
+    // Bob ONLY sees his own session
+    const listB = await (
+      await listSessions(
+        new Request("http://localhost/api/chat/sessions", {
+          headers: { Authorization: `Bearer ${bodyB.accessToken}` },
+        })
+      )
+    ).json();
+    expect(listB.sessions.map((s: { id: string }) => s.id)).toEqual(["sess-bob-1"]);
+
+    // IDOR check: Bob CANNOT read or delete Alice's session
+    const idorGet = await getSession(
+      new Request("http://localhost/api/chat/sessions/sess-alice-1", {
+        headers: { Authorization: `Bearer ${bodyB.accessToken}` },
+      }),
+      { params: Promise.resolve({ id: "sess-alice-1" }) }
+    );
+    expect(idorGet.status).toBe(404);
+
+    const idorDel = await deleteSession(
+      new Request("http://localhost/api/chat/sessions/sess-alice-1", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${bodyB.accessToken}` },
+      }),
+      { params: Promise.resolve({ id: "sess-alice-1" }) }
+    );
+    expect(idorDel.status).toBe(404);
+
+    // Alice can still read her own session intact
+    const ownGet = await getSession(
+      new Request("http://localhost/api/chat/sessions/sess-alice-1", {
+        headers: { Authorization: `Bearer ${bodyA.accessToken}` },
+      }),
+      { params: Promise.resolve({ id: "sess-alice-1" }) }
+    );
+    expect(ownGet.status).toBe(200);
   });
 });

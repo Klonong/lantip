@@ -82,6 +82,10 @@ export function createLantipTools(db: AppDatabase) {
           .enum(["pptx", "pdf", "both"])
           .optional()
           .describe('Export highlight preference when user asks for PDF or PPT/PowerPoint ("pdf", "pptx", or "both"). Both PDF and PPTX are always available.'),
+        deckMode: z
+          .enum(["single_slide", "executive_deck"])
+          .optional()
+          .describe('Use "executive_deck" when the user asks for a full 4-slide executive PPTX/PDF presentation deck; omit or use "single_slide" for a 1-slide visual.'),
       }),
       execute: async (params) => generateTrendChartData(db, params),
     }),
@@ -154,7 +158,11 @@ export function createLantipTools(db: AppDatabase) {
         preferredExportFormat: z
           .enum(["pptx", "pdf", "both"])
           .optional()
-          .describe('Preferred download format highlighted in UI ("pptx" for 1-slide PowerPoint, "pdf" for PDF, or "both"). Both PPTX and PDF buttons are always rendered.'),
+          .describe('Preferred download format highlighted in UI ("pptx" for PowerPoint, "pdf" for PDF, or "both"). Both PPTX and PDF buttons are always rendered.'),
+        deckMode: z
+          .enum(["single_slide", "executive_deck"])
+          .optional()
+          .describe('Use "single_slide" when the user asks for 1 slide (default), or "executive_deck" when the user asks for a full 4-5 slide executive presentation deck (Cover + KPI, 2x2 Overview, Production & Revenue Deep Dive, Headcount & Productivity Deep Dive, Calculation Audit & Governance Sign-Off).'),
       }),
       execute: async (params) => generateBusinessOverviewSlideData(db, params),
     }),

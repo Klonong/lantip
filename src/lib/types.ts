@@ -7,6 +7,7 @@ export type SwpMetricType =
   | "production";
 
 export type SwpExportFormat = "pptx" | "pdf" | "both";
+export type SwpDeckMode = "single_slide" | "executive_deck";
 
 export type SwpChartKind =
   | "column"
@@ -170,6 +171,7 @@ export interface SwpChartSpec {
   };
   businessOverview?: BusinessOverviewSlideSpec;
   preferredExportFormat?: SwpExportFormat;
+  preferredDeckMode?: SwpDeckMode;
   supportsChartTypeToggle?: boolean;
   supportsIndexedMode?: boolean;
   supportsSmallMultiplesMode?: boolean;

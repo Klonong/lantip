@@ -221,6 +221,7 @@ export function LantipChatWorkspace() {
           const refData = (await refRes.json()) as { user?: AuthUserPayload };
           if (refData.user) {
             setCurrentUser(refData.user);
+            void fetchSessions();
             return;
           }
           res = await fetch("/api/auth/me", { cache: "no-store" });
@@ -231,12 +232,15 @@ export function LantipChatWorkspace() {
       }
       if (res.ok) {
         const data = (await res.json()) as { user?: AuthUserPayload };
-        if (data.user) setCurrentUser(data.user);
+        if (data.user) {
+          setCurrentUser(data.user);
+          void fetchSessions();
+        }
       }
     } catch {
       // ignore transient network check error
     }
-  }, [router]);
+  }, [fetchSessions, router]);
 
   const handleLogout = useCallback(async () => {
     if (loggingOut) return;
@@ -245,17 +249,18 @@ export function LantipChatWorkspace() {
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
       setCurrentUser(null);
+      setSessions([]);
+      setMessages([]);
       setLoggingOut(false);
       router.replace("/login");
       router.refresh();
     }
-  }, [loggingOut, router]);
+  }, [loggingOut, router, setMessages]);
 
   useEffect(() => {
     void fetchHealth();
-    void fetchSessions();
     void fetchCurrentUser();
-  }, [fetchHealth, fetchSessions, fetchCurrentUser]);
+  }, [fetchHealth, fetchCurrentUser]);
 
   // Global keyboard shortcut: Ctrl/Cmd + K opens SWP Data Explorer
   useEffect(() => {

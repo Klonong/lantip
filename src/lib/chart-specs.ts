@@ -12,6 +12,7 @@ import type {
   ProvenanceMetadata,
   SmallMultiplePanel,
   SwpChartSpec,
+  SwpDeckMode,
   SwpExportFormat,
   WaterfallStep,
 } from "./types";
@@ -89,9 +90,10 @@ export function buildSingleBuTrendChart(params: {
   rows: AnnualMetricRow[];
   chartType?: "column" | "line" | "combo";
   preferredExportFormat?: SwpExportFormat;
+  preferredDeckMode?: SwpDeckMode;
   provenance: ProvenanceMetadata;
 }): SwpChartSpec {
-  const { buDisplayName, metric, rows, provenance, preferredExportFormat } = params;
+  const { buDisplayName, metric, rows, provenance, preferredExportFormat, preferredDeckMode } = params;
   const sorted = [...rows].sort((a, b) => a.fiscalYear - b.fiscalYear);
   const years = sorted.map((r) => String(r.fiscalYear));
   const targetFlags = sorted.map((r) => Boolean(r.isTargetSimulation));
@@ -159,6 +161,7 @@ export function buildSingleBuTrendChart(params: {
       supportsIndexedMode: true,
       supportsSmallMultiplesMode: true,
       preferredExportFormat: preferredExportFormat ?? "both",
+      preferredDeckMode,
       ariaSummary:
         takeaway ?? `Perbandingan tren Revenue dan Headcount ${buDisplayName} periode ${yearRange}.`,
       provenance,
@@ -223,6 +226,7 @@ export function buildSingleBuTrendChart(params: {
       ],
       supportsChartTypeToggle: true,
       preferredExportFormat: preferredExportFormat ?? "both",
+      preferredDeckMode,
       ariaSummary: takeaway ?? `Tren Headcount ${buDisplayName} periode ${yearRange}.`,
       provenance,
       notes: provenance.caveats,
@@ -272,6 +276,7 @@ export function buildSingleBuTrendChart(params: {
       ],
       supportsChartTypeToggle: true,
       preferredExportFormat: preferredExportFormat ?? "both",
+      preferredDeckMode,
       ariaSummary: takeaway ?? `Tren Revenue ${buDisplayName} periode ${yearRange}.`,
       provenance,
       notes: provenance.caveats,
@@ -327,6 +332,7 @@ export function buildSingleBuTrendChart(params: {
       ],
       supportsChartTypeToggle: true,
       preferredExportFormat: preferredExportFormat ?? "both",
+      preferredDeckMode,
       ariaSummary: takeaway ?? `Tren Production ${buDisplayName} periode ${yearRange}.`,
       provenance,
       notes: provenance.caveats,
@@ -381,6 +387,7 @@ export function buildSingleBuTrendChart(params: {
     ],
     supportsChartTypeToggle: true,
     preferredExportFormat: preferredExportFormat ?? "both",
+    preferredDeckMode,
     ariaSummary: takeaway ?? `Tren Revenue per HC ${buDisplayName} periode ${yearRange}.`,
     provenance,
     notes: provenance.caveats,
@@ -851,6 +858,7 @@ export function buildBusinessOverviewSlideSpec(params: {
     productivityPct?: number;
   };
   preferredExportFormat?: SwpExportFormat;
+  preferredDeckMode?: SwpDeckMode;
   provenance: ProvenanceMetadata;
 }): SwpChartSpec {
   const {
@@ -864,6 +872,7 @@ export function buildBusinessOverviewSlideSpec(params: {
     forecastYear,
     forecastAdjustments,
     preferredExportFormat,
+    preferredDeckMode,
     provenance,
   } = params;
 
@@ -1232,6 +1241,7 @@ export function buildBusinessOverviewSlideSpec(params: {
     series: [],
     businessOverview,
     preferredExportFormat: preferredExportFormat ?? "both",
+    preferredDeckMode,
     supportsChartTypeToggle: false,
     ariaSummary: `${slideTitle} — ${takeaway}`,
     provenance,

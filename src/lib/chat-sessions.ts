@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { chatMessages, chatSessions } from "@/db/schema";
 
 export interface StoredChatSessionSummary {
   id: string;
+  userId?: string | null;
   title: string;
   createdAt: string;
   updatedAt: string;
@@ -19,18 +20,25 @@ export interface StoredChatMessage {
   createdAt: string;
 }
 
+function ownerCondition(userId?: string | null) {
+  return userId ? eq(chatSessions.userId, userId) : isNull(chatSessions.userId);
+}
+
 export async function listChatSessions(
   db: AppDatabase,
-  limit = 30
+  limit = 30,
+  userId?: string | null
 ): Promise<StoredChatSessionSummary[]> {
   const rows = await db
     .select()
     .from(chatSessions)
+    .where(ownerCondition(userId))
     .orderBy(desc(chatSessions.updatedAt))
     .limit(limit);
 
   return rows.map((r) => ({
     id: r.id,
+    userId: r.userId ?? null,
     title: r.title,
     createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt),
     updatedAt: r.updatedAt instanceof Date ? r.updatedAt.toISOString() : String(r.updatedAt),
@@ -40,12 +48,14 @@ export async function listChatSessions(
 export async function ensureChatSession(
   db: AppDatabase,
   sessionId: string,
-  titleHint?: string
+  titleHint?: string,
+  userId?: string | null
 ): Promise<StoredChatSessionSummary> {
   const cleanId = sessionId.trim() || crypto.randomUUID();
   const cleanTitle = (titleHint?.trim() || "Percakapan SWP Baru")
     .replace(/\s+/g, " ")
     .slice(0, 72);
+  const ownerId = userId ?? null;
 
   const [existing] = await db
     .select()
@@ -54,6 +64,12 @@ export async function ensureChatSession(
     .limit(1);
 
   if (existing) {
+    // Prevent cross-account session hijacking: if another account owns this session ID,
+    // reject mutating it.
+    if (existing.userId !== ownerId) {
+      throw new Error("FORBIDDEN_SESSION_ACCESS");
+    }
+
     const [updated] = await db
       .update(chatSessions)
       .set({ updatedAt: new Date() })
@@ -61,6 +77,7 @@ export async function ensureChatSession(
       .returning();
     return {
       id: updated.id,
+      userId: updated.userId ?? null,
       title: updated.title,
       createdAt:
         updated.createdAt instanceof Date ? updated.createdAt.toISOString() : String(updated.createdAt),
@@ -73,12 +90,14 @@ export async function ensureChatSession(
     .insert(chatSessions)
     .values({
       id: cleanId,
+      userId: ownerId,
       title: cleanTitle,
     })
     .returning();
 
   return {
     id: created.id,
+    userId: created.userId ?? null,
     title: created.title,
     createdAt:
       created.createdAt instanceof Date ? created.createdAt.toISOString() : String(created.createdAt),
@@ -91,13 +110,14 @@ export async function appendChatTurn(
   db: AppDatabase,
   params: {
     sessionId: string;
+    userId?: string | null;
     userContent: string;
     assistantContent: string;
     toolPayloads?: unknown;
     replaceLastAssistant?: boolean;
   }
 ): Promise<{ session: StoredChatSessionSummary; savedCount: number }> {
-  const session = await ensureChatSession(db, params.sessionId, params.userContent);
+  const session = await ensureChatSession(db, params.sessionId, params.userContent, params.userId);
 
   let savedCount = 0;
 
@@ -139,12 +159,13 @@ export async function appendChatTurn(
 
 export async function getChatSessionDetail(
   db: AppDatabase,
-  sessionId: string
+  sessionId: string,
+  userId?: string | null
 ): Promise<{ session: StoredChatSessionSummary; messages: StoredChatMessage[] } | null> {
   const [session] = await db
     .select()
     .from(chatSessions)
-    .where(eq(chatSessions.id, sessionId))
+    .where(and(eq(chatSessions.id, sessionId), ownerCondition(userId)))
     .limit(1);
 
   if (!session) return null;
@@ -158,6 +179,7 @@ export async function getChatSessionDetail(
   return {
     session: {
       id: session.id,
+      userId: session.userId ?? null,
       title: session.title,
       createdAt:
         session.createdAt instanceof Date ? session.createdAt.toISOString() : String(session.createdAt),
@@ -175,10 +197,14 @@ export async function getChatSessionDetail(
   };
 }
 
-export async function deleteChatSession(db: AppDatabase, sessionId: string): Promise<boolean> {
+export async function deleteChatSession(
+  db: AppDatabase,
+  sessionId: string,
+  userId?: string | null
+): Promise<boolean> {
   const deleted = await db
     .delete(chatSessions)
-    .where(eq(chatSessions.id, sessionId))
+    .where(and(eq(chatSessions.id, sessionId), ownerCondition(userId)))
     .returning();
   return deleted.length > 0;
 }

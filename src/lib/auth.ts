@@ -19,36 +19,6 @@ const SCRYPT_KEYLEN = 64;
 const MAX_FAILED_LOGINS = 5;
 const LOCKOUT_MINUTES = 15;
 
-export const DEFAULT_PILOT_ACCOUNTS: Array<{
-  email: string;
-  password: string;
-  fullName: string;
-  role: AuthRole;
-  department: string;
-}> = [
-  {
-    email: "swp.expert@lantip.local",
-    password: process.env.DEFAULT_SWP_EXPERT_PASSWORD || "LantipSwp2027!",
-    fullName: "SWP Sr Expert",
-    role: "SWP_SR_EXPERT",
-    department: "Corporate HR / Organization Effectiveness",
-  },
-  {
-    email: "oe.head@lantip.local",
-    password: process.env.DEFAULT_OE_HEAD_PASSWORD || "LantipHead2027!",
-    fullName: "OE Division Head",
-    role: "OE_DIVISION_HEAD",
-    department: "Corporate HR / Organization Effectiveness",
-  },
-  {
-    email: "analyst@lantip.local",
-    password: process.env.DEFAULT_ANALYST_PASSWORD || "LantipUser2027!",
-    fullName: "HR Workforce Analyst",
-    role: "HR_ANALYST",
-    department: "Corporate HR / People Analytics",
-  },
-];
-
 /**
  * Memory-hard salted scrypt password hashing (OWASP-recommended KDF using Node native crypto).
  * Output format: scrypt$N$r$p$<saltHex>$<derivedKeyHex>
@@ -107,33 +77,6 @@ function toAuthUserPayload(row: typeof users.$inferSelect): AuthUserPayload {
   };
 }
 
-const seededAuthDbs = new WeakSet<object>();
-
-/**
- * Idempotently seeds the 3 Corporate HR pilot accounts with real scrypt hashes.
- */
-export async function ensureDefaultAuthUsersSeeded(db: AppDatabase): Promise<void> {
-  if (seededAuthDbs.has(db as object)) return;
-  const existing = await db.select({ id: users.id }).from(users).limit(1);
-  if (existing.length === 0) {
-    for (const acc of DEFAULT_PILOT_ACCOUNTS) {
-      await db
-        .insert(users)
-        .values({
-          id: crypto.randomUUID(),
-          email: acc.email.toLowerCase(),
-          passwordHash: hashPassword(acc.password),
-          fullName: acc.fullName,
-          role: acc.role,
-          department: acc.department,
-          isActive: true,
-        })
-        .onConflictDoNothing({ target: users.email });
-    }
-  }
-  seededAuthDbs.add(db as object);
-}
-
 async function issueTokenPair(
   db: AppDatabase,
   user: AuthUserPayload,
@@ -182,7 +125,6 @@ export async function authenticateUser(
       userId?: string;
     }
 > {
-  await ensureDefaultAuthUsersSeeded(db);
   const normalizedEmail = params.email.trim().toLowerCase();
 
   const [userRow] = await db
@@ -299,7 +241,6 @@ export async function registerUser(
       status: number;
     }
 > {
-  await ensureDefaultAuthUsersSeeded(db);
   const normalizedEmail = params.email.trim().toLowerCase();
 
   const [existing] = await db

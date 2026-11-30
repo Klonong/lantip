@@ -119,12 +119,17 @@ export const swpMetricRules = pgTable("swp_metric_rules", {
 /**
  * Multi-turn chat session persistence & audit log for human-in-the-loop governance.
  */
-export const chatSessions = pgTable("chat_sessions", {
-  id: text("id").primaryKey(),
-  title: text("title").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const chatSessions = pgTable(
+  "chat_sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("chat_sessions_user_updated_idx").on(table.userId, table.updatedAt)]
+);
 
 export const chatMessages = pgTable(
   "chat_messages",

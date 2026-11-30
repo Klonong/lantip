@@ -250,6 +250,142 @@ describe("LANTIP — Flexible 3-Year PDF/PPT Export & 1-Slide 4-Chart Business O
     expect(badRes.status).toBe(400);
   });
 
+  it("generates a proper 5-slide Executive Deck PPTX & 5-page PDF for Business Overview with strict OOXML compliance", async () => {
+    const res = await generateBusinessOverviewSlideData(conn.db, {
+      slideTitle: "Business Overview",
+      industry: "Mining",
+      years: [2024, 2025, 2026],
+      forecastYear: 2027,
+      forecastAdjustments: {
+        productionPct: 20,
+        revenuePct: 15,
+        headcountPct: -3,
+        productivityPct: 5,
+      },
+      preferredExportFormat: "both",
+      deckMode: "executive_deck",
+    });
+
+    expect(res.found).toBe(true);
+    expect(res.preferredDeckMode).toBe("executive_deck");
+    expect(buildExportFilename(res.chart!, "pptx", "executive_deck")).toBe(
+      "lantip-business-overview-deck.pptx"
+    );
+    expect(buildExportFilename(res.chart!, "pdf", "executive_deck")).toBe(
+      "lantip-business-overview-deck.pdf"
+    );
+
+    const pptxBuf = await generatePptxBuffer(res.chart!, undefined, {
+      deckMode: "executive_deck",
+    });
+    expect(pptxBuf.subarray(0, 2).toString("ascii")).toBe("PK");
+    expect(pptxBuf.length).toBeGreaterThan(35_000);
+
+    const zip = await JSZip.loadAsync(pptxBuf);
+    // Strictly 5 slides: Cover+KPI, 2x2 Overview, Deep Dive Prod & Rev, Deep Dive HC & Productivity, Audit & Governance
+    for (let s = 1; s <= 5; s++) {
+      expect(zip.file(`ppt/slides/slide${s}.xml`)).not.toBeNull();
+    }
+    expect(zip.file("ppt/slides/slide6.xml")).toBeNull();
+
+    // 8 native PowerPoint charts total (4 on Slide 2 + 2 on Slide 3 + 2 on Slide 4) — all strictly ECMA-376 valid
+    const chartPaths = Object.keys(zip.files)
+      .filter((k) => /^ppt\/charts\/chart\d+\.xml$/.test(k))
+      .sort((a, b) => Number(a.match(/\d+/)?.[0] ?? 0) - Number(b.match(/\d+/)?.[0] ?? 0));
+    expect(chartPaths).toHaveLength(8);
+
+    const embPaths = Object.keys(zip.files)
+      .filter((k) => /^ppt\/embeddings\/Microsoft_Excel_Worksheet\d+\.xlsx$/.test(k))
+      .sort((a, b) => Number(a.match(/\d+/)?.[0] ?? 0) - Number(b.match(/\d+/)?.[0] ?? 0));
+    expect(embPaths).toHaveLength(8);
+
+    for (let i = 0; i < chartPaths.length; i++) {
+      const chartXml = await zip.file(chartPaths[i])!.async("string");
+      expect(chartXml).not.toContain("<c:v></c:v>");
+      expect(chartXml).toContain('<c:grouping val="clustered"/>');
+      const barBlock = chartXml.match(/<c:barChart>[\s\S]*?<\/c:barChart>/)?.[0] ?? "";
+      const barAxIds = Array.from(barBlock.matchAll(/<c:axId\s+val="(\d+)"\s*\/>/g), (m) => m[1]);
+      expect(barAxIds).toHaveLength(2);
+      expect(chartXml).toContain("<c:dPt>");
+
+      const embZip = await JSZip.loadAsync(await zip.file(embPaths[i])!.async("nodebuffer"));
+      const sheetXml = await embZip.file("xl/worksheets/sheet1.xml")!.async("string");
+      expect(sheetXml).not.toContain("<v></v>");
+    }
+
+    const slide1Xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    expect(slide1Xml).toContain("Business Overview");
+    expect(slide1Xml).toContain("Executive Presentation (5 Slides)");
+
+    const slide5Xml = await zip.file("ppt/slides/slide5.xml")!.async("string");
+    expect(slide5Xml).toContain("SWP Sr Expert");
+    expect(slide5Xml).toContain("OE Division Head");
+
+    // 5-page widescreen executive PDF
+    const pdfBuf = await generatePdfBuffer(res.chart!, undefined, {
+      deckMode: "executive_deck",
+    });
+    expect(pdfBuf.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+    const pdfText = pdfBuf.toString("latin1");
+    expect(pdfText).toContain("/Count 5");
+  });
+
+  it("generates a proper 4-slide Executive Deck PPTX & 4-page PDF for single demography charts and serves via API", async () => {
+    const trendRes = await generateTrendChartData(conn.db, {
+      buQuery: "Bunga Batu Bara",
+      metric: "headcount",
+      lastNYears: 3,
+      preferredExportFormat: "both",
+      deckMode: "executive_deck",
+    });
+    expect(trendRes.found).toBe(true);
+    expect(trendRes.chart?.preferredDeckMode).toBe("executive_deck");
+
+    const pptxBuf = await generatePptxBuffer(trendRes.chart!, undefined, {
+      deckMode: "executive_deck",
+    });
+    const zip = await JSZip.loadAsync(pptxBuf);
+    for (let s = 1; s <= 4; s++) {
+      expect(zip.file(`ppt/slides/slide${s}.xml`)).not.toBeNull();
+    }
+    expect(zip.file("ppt/slides/slide5.xml")).toBeNull();
+
+    const pdfBuf = await generatePdfBuffer(trendRes.chart!, undefined, {
+      deckMode: "executive_deck",
+    });
+    expect(pdfBuf.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+    expect(pdfBuf.toString("latin1")).toContain("/Count 4");
+
+    const { POST } = await import("@/app/api/swp/export/route");
+    const apiPpt = await POST(
+      new Request("http://localhost/api/swp/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          format: "pptx",
+          deckMode: "executive_deck",
+          spec: trendRes.chart,
+        }),
+      })
+    );
+    expect(apiPpt.status).toBe(200);
+    expect(apiPpt.headers.get("Content-Disposition")).toContain("-deck.pptx");
+
+    const apiPdf = await POST(
+      new Request("http://localhost/api/swp/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          format: "pdf",
+          deckMode: "executive_deck",
+          spec: trendRes.chart,
+        }),
+      })
+    );
+    expect(apiPdf.status).toBe(200);
+    expect(apiPdf.headers.get("Content-Disposition")).toContain("-deck.pdf");
+  });
+
   it("includes generateBusinessOverviewSlide routing and Business Overview example in v2.0 prompt", () => {
     const prompt = loadLantipSystemPrompt("v2");
     expect(prompt).toContain("generateBusinessOverviewSlide");
