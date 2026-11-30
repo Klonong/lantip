@@ -1,0 +1,302 @@
+openapi: 3.1.0
+info:
+  title: LANTIP SWP AI Backend API
+  version: 2.0.0
+  description: >
+    Strategic Workforce Planning (SWP) & Productivity AI Backend API for Corporate HR /
+    Organization Effectiveness. Strictly operates on aggregated Business Unit metrics
+    (zero individual employee PII).
+servers:
+  - url: http://localhost:3000
+    description: Local Development Server
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Enterprise ADMIN_API_KEY (enforced when ADMIN_API_KEY env var is set)
+    adminHeader:
+      type: apiKey
+      in: header
+      name: X-Admin-Api-Key
+  parameters:
+    CorrelationIdHeader:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._-]{4,64}$"
+      description: Optional client correlation ID propagated into structured logs and audit_logs.
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Prevents duplicate ingestion on ETL network retries (409 on payload mismatch).
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [ok, error, code, correlationId]
+      properties:
+        ok:
+          type: boolean
+          const: false
+        error:
+          type: string
+        code:
+          type: string
+        correlationId:
+          type: string
+        details:
+          type: object
+    SwpSyncPayload:
+      type: object
+      required: [batchCode, sourceName, cutOffLabel]
+      properties:
+        batchCode:
+          type: string
+          example: HRIS_ACTUAL_FY2026_Q4
+        sourceName:
+          type: string
+          example: SAP SuccessFactors + ERP GL
+        sourceType:
+          type: string
+          enum: [HRIS_SYNC, ERP_SYNC, MOVEMENT_UPLOAD]
+        dataStatus:
+          type: string
+          enum: [ACTUAL, DUMMY, TARGET_SIMULATION]
+        cutOffLabel:
+          type: string
+          example: FY2026 Actual Snapshot (Dec 2026)
+        replaceMovementsForBatch:
+          type: boolean
+          default: false
+        annualMetrics:
+          type: array
+          items:
+            type: object
+            required: [buCode, fiscalYear]
+            properties:
+              buCode: { type: string, example: BBB }
+              fiscalYear: { type: integer, example: 2026 }
+              headcount: { type: [integer, "null"], minimum: 0 }
+              revenueIdr: { type: [number, "null"], minimum: 0 }
+              businessTargetValue: { type: [number, "null"] }
+              businessTargetUnit: { type: [string, "null"] }
+              isTargetSimulation: { type: boolean, default: false }
+        hcMovements:
+          type: array
+          items:
+            type: object
+            required: [buCode, effectiveDate, direction, hcImpact]
+            properties:
+              buCode: { type: string, example: BBB }
+              effectiveDate: { type: string, format: date, example: "2026-06-30" }
+              movementCategory:
+                type: string
+                enum: [HIRE, TRANSFER_IN, TRANSFER_OUT, RESIGNATION, RETIREMENT, EXIT, OTHER_IN, OTHER_OUT]
+              direction: { type: string, enum: [IN, OUT] }
+              hcImpact: { type: integer, minimum: 1 }
+              periodLabel: { type: [string, "null"] }
+              notes: { type: [string, "null"] }
+
+paths:
+  /api/health:
+    get:
+      operationId: getSystemHealth
+      summary: System, PostgreSQL pool ping, migration status, cache stats, and Gemini readiness
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIdHeader"
+      responses:
+        "200":
+          description: Service healthy
+        "500":
+          description: Health check failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  /api/chat:
+    post:
+      operationId: streamLantipChat
+      summary: Streaming Gemini SWP live chat backed by deterministic PostgreSQL tools
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messages]
+              properties:
+                sessionId: { type: string }
+                messages:
+                  type: array
+                  minItems: 1
+                  maxItems: 60
+                  items: { type: object }
+      responses:
+        "200":
+          description: Vercel AI SDK Data Stream response
+        "400":
+          description: Invalid request schema
+        "429":
+          description: Rate limit exceeded
+        "503":
+          description: Gemini API key missing
+
+  /api/chat/sessions:
+    get:
+      operationId: listChatSessions
+      summary: List persisted SWP chat sessions (PostgreSQL audit log)
+      responses:
+        "200": { description: Session summaries }
+    post:
+      operationId: createChatSession
+      summary: Create or update a chat session header
+      responses:
+        "201": { description: Session created }
+
+  /api/chat/sessions/{id}:
+    get:
+      operationId: getChatSessionById
+      summary: Load persisted messages and serialized chart/outlook payloads for a session
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Session detail }
+        "404": { description: Session not found }
+    delete:
+      operationId: deleteChatSessionById
+      summary: Delete a chat session and its messages
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Session deleted }
+        "404": { description: Session not found }
+
+  /api/swp/overview:
+    get:
+      operationId: getSwpOverviewOrVisual
+      summary: Query portfolio summary or deterministic ECharts spec (trend, compare, small_multiples, portfolio_scatter, waterfall)
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIdHeader"
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [trend, compare, small_multiples, portfolio_scatter, waterfall]
+        - name: bu
+          in: query
+          schema: { type: string }
+        - name: metric
+          in: query
+          schema:
+            type: string
+            enum: [headcount, revenue, productivity, revenue_vs_hc]
+        - name: startYear
+          in: query
+          schema: { type: integer }
+        - name: endYear
+          in: query
+          schema: { type: integer }
+        - name: breakdown
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200": { description: Portfolio summary or chart specification (with X-Cache HIT/MISS) }
+
+  /api/swp/sync:
+    post:
+      operationId: syncSwpFromEnterpriseEtl
+      summary: Idempotent Enterprise HRIS/ERP JSON bulk sync endpoint (rejects PII fields)
+      security:
+        - bearerAuth: []
+        - adminHeader: []
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SwpSyncPayload" }
+      responses:
+        "200": { description: Batch synced and caches invalidated }
+        "400": { description: Validation error, unknown BU code, or prohibited PII fields detected }
+        "401": { description: Unauthorized }
+        "409": { description: Idempotency-Key conflict (different request payload) }
+        "429": { description: Rate limit exceeded }
+
+  /api/swp/outlook:
+    get:
+      operationId: getIndustryOutlook
+      summary: List all approved external outlook sources or retrieve industry-specific advisory (2027–2029)
+      parameters:
+        - name: industry
+          in: query
+          schema: { type: string }
+        - name: bu
+          in: query
+          schema: { type: string }
+        - name: horizon
+          in: query
+          schema: { type: string, default: "2027–2029" }
+      responses:
+        "200": { description: Verified cited outlook or scenario-only fallback }
+    post:
+      operationId: upsertIndustryOutlookSource
+      summary: Add or update an approved HTTPS industry outlook report
+      security:
+        - bearerAuth: []
+        - adminHeader: []
+      responses:
+        "201": { description: Source saved }
+        "400": { description: Validation or unapproved domain error }
+        "401": { description: Unauthorized }
+    patch:
+      operationId: updateOutlookVerificationStatus
+      summary: Activate or archive an external outlook source (supports testing scenario fallback)
+      security:
+        - bearerAuth: []
+        - adminHeader: []
+      responses:
+        "200": { description: Status updated }
+        "401": { description: Unauthorized }
+        "404": { description: Source code not found }
+
+  /api/swp/economy:
+    get:
+      operationId: getGlobalEconomyOrForecast
+      summary: Retrieve live-synced IMF WEO & World Bank global indicators or run 2027–2029 BU macro forecast
+      parameters:
+        - name: bu
+          in: query
+          schema: { type: string }
+        - name: metric
+          in: query
+          schema: { type: string, enum: [productivity, revenue, headcount], default: productivity }
+        - name: horizon
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 4, default: 3 }
+      responses:
+        "200": { description: Global economic dashboard or deterministic BU macro forecast with fan chart }
+    post:
+      operationId: syncGlobalEconomyLive
+      summary: Trigger live sync from IMF WEO DataMapper API v1 and World Bank Open Data API v2 into PostgreSQL
+      security:
+        - bearerAuth: []
+        - adminHeader: []
+      responses:
+        "200": { description: Live IMF & World Bank indicators synced into PostgreSQL }
+        "401": { description: Unauthorized }
+        "429": { description: Rate limit exceeded }

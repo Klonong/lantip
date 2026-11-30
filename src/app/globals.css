@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --swp-blue: #1d4ed8;
+  --swp-navy: #1e3a5f;
+  --font-sans: "Segoe UI", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Markdown prose polish inside LANTIP bubbles */
+.lantip-prose p {
+  margin-bottom: 0.55rem;
+  line-height: 1.6;
+}
+.lantip-prose p:last-child {
+  margin-bottom: 0;
+}
+.lantip-prose ul,
+.lantip-prose ol {
+  margin: 0.45rem 0 0.65rem 1.2rem;
+  line-height: 1.55;
+}
+.lantip-prose ul {
+  list-style-type: disc;
+}
+.lantip-prose ol {
+  list-style-type: decimal;
+}
+.lantip-prose li {
+  margin-bottom: 0.25rem;
+}
+.lantip-prose strong {
+  color: #0f172a;
+  font-weight: 650;
+}
+.lantip-prose em {
+  color: #475569;
+  font-size: 0.875rem;
+}
+.lantip-prose code {
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.3rem;
+  padding: 0.08rem 0.32rem;
+  font-size: 0.84em;
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+}
+.lantip-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65rem 0;
+  font-size: 0.85rem;
+}
+.lantip-prose th,
+.lantip-prose td {
+  border: 1px solid #e2e8f0;
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+}
+.lantip-prose th {
+  background: #f1f5f9;
+  font-weight: 600;
+}
+
+/* WCAG 2.1 AA: Skip link & Reduced Motion support */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0.5rem;
+  z-index: 100;
+  background: #1d4ed8;
+  color: #ffffff;
+  padding: 0.5rem 0.9rem;
+  border-radius: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.skip-link:focus {
+  left: 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
