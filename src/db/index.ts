@@ -31,12 +31,15 @@ function getMigratedMap(): WeakMap<DbConnectionInfo, string> {
   return globalForDb.__lantipMigratedSignature;
 }
 
-async function tryConnectPostgres(connectionString: string): Promise<DbConnectionInfo> {
+async function tryConnectPostgres(
+  connectionString: string,
+  options: { max?: number; labelSuffix?: string } = {}
+): Promise<DbConnectionInfo> {
   const pool = new Pool({
     connectionString,
-    max: Number(process.env.PG_POOL_MAX ?? 15),
+    max: options.max ?? Number(process.env.PG_POOL_MAX ?? 15),
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 3_000,
+    connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS ?? 10_000),
     statement_timeout: 15_000,
     application_name: "lantip-swp-api",
   });
@@ -49,11 +52,15 @@ async function tryConnectPostgres(connectionString: string): Promise<DbConnectio
   const client = await pool.connect();
   client.release();
 
+  const isNeon = /neon\.tech/i.test(connectionString);
+  const baseLabel = isNeon ? "PostgreSQL (Neon pg pool)" : "PostgreSQL (pg pool)";
+  const label = options.labelSuffix ? `${baseLabel} ${options.labelSuffix}` : baseLabel;
+
   const db = drizzlePg(pool, { schema });
   return {
     db,
     driver: "postgres",
-    label: "PostgreSQL (pg pool)",
+    label,
     execRawSql: async (sql: string) => {
       await pool.query(sql);
     },
@@ -129,41 +136,65 @@ export async function runMigrations(
     return { applied: [], skipped: [] };
   }
 
-  await conn.execRawSql(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      version TEXT PRIMARY KEY,
-      checksum TEXT NOT NULL,
-      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
+  // Neon best practice: run DDL migrations over the direct (unpooled) connection
+  // when DATABASE_URL_UNPOOLED is configured, while keeping pooled DATABASE_URL for app queries.
+  const unpooledUrl = process.env.DATABASE_URL_UNPOOLED?.trim();
+  const pooledUrl = process.env.DATABASE_URL?.trim();
+  const useDirectForMigrations =
+    conn.driver === "postgres" && Boolean(unpooledUrl) && unpooledUrl !== pooledUrl;
 
-  const existingRows = await conn.queryRawRows<{ version: string; checksum: string }>(
-    "SELECT version, checksum FROM schema_migrations"
-  );
-  const existingMap = new Map(existingRows.map((r) => [r.version, r.checksum]));
+  let migrationConn: DbConnectionInfo = conn;
+  let shouldCloseMigrationConn = false;
 
-  const applied: string[] = [];
-  const skipped: string[] = [];
-
-  for (const file of files) {
-    const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
-    const checksum = crypto.createHash("sha256").update(sql).digest("hex").slice(0, 16);
-
-    if (existingMap.has(file)) {
-      skipped.push(file);
-      continue;
-    }
-
-    await conn.execRawSql(sql);
-    await conn.queryRawRows(
-      "INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING",
-      [file, checksum]
-    );
-    applied.push(file);
+  if (useDirectForMigrations && unpooledUrl) {
+    migrationConn = await tryConnectPostgres(unpooledUrl, {
+      max: 2,
+      labelSuffix: "(direct migration)",
+    });
+    shouldCloseMigrationConn = true;
   }
 
-  migratedMap.set(conn, filesSignature);
-  return { applied, skipped };
+  try {
+    await migrationConn.execRawSql(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version TEXT PRIMARY KEY,
+        checksum TEXT NOT NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    const existingRows = await migrationConn.queryRawRows<{ version: string; checksum: string }>(
+      "SELECT version, checksum FROM schema_migrations"
+    );
+    const existingMap = new Map(existingRows.map((r) => [r.version, r.checksum]));
+
+    const applied: string[] = [];
+    const skipped: string[] = [];
+
+    for (const file of files) {
+      const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+      const checksum = crypto.createHash("sha256").update(sql).digest("hex").slice(0, 16);
+
+      if (existingMap.has(file)) {
+        skipped.push(file);
+        continue;
+      }
+
+      await migrationConn.execRawSql(sql);
+      await migrationConn.queryRawRows(
+        "INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING",
+        [file, checksum]
+      );
+      applied.push(file);
+    }
+
+    migratedMap.set(conn, filesSignature);
+    return { applied, skipped };
+  } finally {
+    if (shouldCloseMigrationConn) {
+      await migrationConn.close();
+    }
+  }
 }
 
 async function initDbConnection(): Promise<DbConnectionInfo> {
