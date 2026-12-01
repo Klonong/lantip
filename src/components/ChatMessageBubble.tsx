@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Download,
   Loader2,
   RefreshCw,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import type {
   SuggestedQuestion,
   SwpChartSpec,
 } from "@/lib/types";
+import type { Presentation } from "@/lib/presentation";
 
 export interface DisplayChatMessage {
   id: string;
@@ -41,6 +43,8 @@ export interface DisplayChatMessage {
 
 function friendlyToolLabel(toolName: string): string {
   switch (toolName) {
+    case "preparePowerPoint":
+      return "Menyusun slide PowerPoint...";
     case "getSwpMetrics":
       return "Mengambil metrik SWP dari PostgreSQL...";
     case "generateSwpChart":
@@ -75,9 +79,13 @@ function extractToolOutputs(message: DisplayChatMessage) {
   const governanceAlerts: string[] = [];
   let suggestedQuestions: SuggestedQuestion[] = [];
   const runningTools: string[] = [];
+  let presentation: Presentation | undefined;
 
   const collectResult = (res: Record<string, unknown> | undefined) => {
     if (!res || typeof res !== "object") return;
+    if (res.presentation && typeof res.presentation === "object") {
+      presentation = res.presentation as Presentation;
+    }
     if (res.benchmark && typeof res.benchmark === "object") {
       benchmarks.push(res.benchmark as CompetitorBenchmarkSpec);
     } else if (res.chart && typeof res.chart === "object") {
@@ -115,6 +123,7 @@ function extractToolOutputs(message: DisplayChatMessage) {
     charts.length === 0 &&
     benchmarks.length === 0 &&
     outlooks.length === 0 &&
+    !presentation &&
     Array.isArray(message.storedToolPayloads)
   ) {
     for (const item of message.storedToolPayloads) {
@@ -122,7 +131,7 @@ function extractToolOutputs(message: DisplayChatMessage) {
     }
   }
 
-  return { charts, benchmarks, outlooks, governanceAlerts, suggestedQuestions, runningTools };
+  return { charts, benchmarks, outlooks, governanceAlerts, suggestedQuestions, runningTools, presentation };
 }
 
 interface ChatMessageBubbleProps {
@@ -141,10 +150,37 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onRegenerate,
 }: ChatMessageBubbleProps) {
   const [copied, setCopied] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
   const isUser = message.role === "user";
 
-  const { charts, benchmarks, outlooks, governanceAlerts, suggestedQuestions, runningTools } =
+  const { charts, benchmarks, outlooks, governanceAlerts, suggestedQuestions, runningTools, presentation } =
     extractToolOutputs(message);
+
+  const handleDownloadPresentation = async () => {
+    if (!presentation) return;
+    setDownloading(true);
+    setDownloadError("");
+    try {
+      const res = await fetch("/api/swp/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: "pptx", presentation }),
+      });
+      if (!res.ok) throw new Error(`Gagal mengunduh PPT (HTTP ${res.status}).`);
+
+      const url = URL.createObjectURL(await res.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = res.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "lantip.pptx";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 15_000);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : "Gagal mengunduh PPT.");
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const handleCopy = async () => {
     if (!message.content) return;
@@ -219,6 +255,22 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             {message.content && (
               <div className="lantip-prose text-sm text-slate-800">
                 <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+              </div>
+            )}
+
+            {presentation && (
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadPresentation()}
+                  disabled={downloading}
+                  aria-busy={downloading}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-xs font-medium text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-60"
+                >
+                  {downloading ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
+                  Unduh PPT · {presentation.slides.length} slide
+                </button>
+                {downloadError && <p role="alert" className="mt-1 text-xs text-red-700">{downloadError}</p>}
               </div>
             )}
 

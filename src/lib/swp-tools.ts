@@ -14,13 +14,33 @@ import { getIndustryOutlookData } from "./swp-outlook";
 import { getGlobalEconomyDashboard } from "./global-economy";
 import { generateSwpMacroForecast } from "./swp-forecast";
 import { benchmarkWithCompetitors } from "./swp-benchmark";
+import { MAX_PRESENTATION_SLIDES, presentationSchema } from "./presentation";
 
 /**
  * Deterministic PostgreSQL-backed SWP tools exposed to Gemini via Vercel AI SDK.
  * Every numeric calculation and chart payload originates from PostgreSQL — zero LLM math guessing.
  */
-export function createLantipTools(db: AppDatabase) {
+export function createLantipTools(db: AppDatabase, requestedSlideCount?: number) {
   return {
+    preparePowerPoint: tool({
+      description: "Prepare an editable PPTX with slides in the user's requested order and with the requested total, including any title slide.",
+      parameters: presentationSchema,
+      execute: async (presentation) => {
+        if (
+          requestedSlideCount !== undefined &&
+          (requestedSlideCount < 1 || requestedSlideCount > MAX_PRESENTATION_SLIDES)
+        ) {
+          return { error: `PowerPoint mendukung 1–${MAX_PRESENTATION_SLIDES} slide per file.` };
+        }
+        if (requestedSlideCount !== undefined && presentation.slides.length !== requestedSlideCount) {
+          return {
+            error: `Expected exactly ${requestedSlideCount} slides including the cover. Retry with ${requestedSlideCount} ordered slides.`,
+          };
+        }
+        return { presentation };
+      },
+    }),
+
     getSwpMetrics: tool({
       description:
         "Query deterministic Headcount, Revenue (IDR), and Revenue per Headcount (Rp miliar/HC) metrics from PostgreSQL for a Business Unit, industry, or all 10 BUs across FY2020–FY2026.",

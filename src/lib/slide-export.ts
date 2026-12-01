@@ -2,6 +2,7 @@ import PptxGenJS from "pptxgenjs";
 import JSZip from "jszip";
 import { jsPDF } from "jspdf";
 import type { BusinessOverviewPanelSpec, SwpChartSpec, SwpDeckMode } from "./types";
+import type { Presentation } from "./presentation";
 import {
   buildPdfExecutiveDeck,
   buildPptxExecutiveDeck,
@@ -37,7 +38,7 @@ function pdfSafeText(text: string): string {
 }
 
 export function buildExportFilename(
-  spec: SwpChartSpec,
+  spec: Pick<SwpChartSpec, "title" | "businessOverview">,
   format: "pptx" | "pdf",
   deckMode: SwpDeckMode = "single_slide"
 ): string {
@@ -49,6 +50,31 @@ export function buildExportFilename(
     .slice(0, 60);
   const suffix = deckMode === "executive_deck" ? "-deck" : "";
   return `lantip-${slug || "swp-chart"}${suffix}.${format}`;
+}
+
+export async function generatePresentationPptx({ slides }: Presentation): Promise<Buffer> {
+  const presentation = new PptxGenJS();
+  presentation.layout = "LAYOUT_WIDE";
+  presentation.title = slides[0].title;
+
+  for (const { title, body } of slides) {
+    const slide = presentation.addSlide();
+    slide.background = { color: "F8FAFC" };
+    slide.addText(title, {
+      x: 0.8, y: body.length ? 0.55 : 2.4, w: 11.7, h: 1.25,
+      fontSize: body.length ? 30 : 42, bold: true, color: "17365D",
+      margin: 0, fit: "shrink",
+    });
+    if (body.length) {
+      slide.addText(body.join("\n"), {
+        x: 0.8, y: 2, w: 11.7, h: 4.8,
+        fontSize: 20, color: "1E293B", margin: 0, valign: "top",
+        paraSpaceAfter: 12, fit: "shrink",
+      });
+    }
+  }
+
+  return Buffer.from(await presentation.write({ outputType: "nodebuffer" }) as Buffer);
 }
 
 function buildPanelYoYSummary(panel: BusinessOverviewPanelSpec): string {

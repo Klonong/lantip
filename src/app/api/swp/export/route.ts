@@ -3,8 +3,10 @@ import type { SwpChartSpec } from "@/lib/types";
 import {
   buildExportFilename,
   generatePdfBuffer,
+  generatePresentationPptx,
   generatePptxBuffer,
 } from "@/lib/slide-export";
+import { presentationSchema } from "@/lib/presentation";
 import {
   checkRateLimit,
   getClientIdentifier,
@@ -16,7 +18,7 @@ import { logStructured } from "@/lib/logger";
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
-const exportRequestSchema = z.object({
+const chartExportRequestSchema = z.object({
   format: z.enum(["pptx", "pdf"]),
   deckMode: z.enum(["single_slide", "executive_deck"]).optional(),
   spec: z
@@ -65,6 +67,11 @@ const exportRequestSchema = z.object({
   chartImages: z.record(z.string().max(8_000_000)).optional(),
 });
 
+const exportRequestSchema = z.union([
+  z.object({ format: z.literal("pptx"), presentation: presentationSchema }),
+  chartExportRequestSchema,
+]);
+
 export async function POST(req: Request) {
   const correlationId = getCorrelationId(req);
 
@@ -100,7 +107,7 @@ export async function POST(req: Request) {
     if (!parsed.success) {
       return jsonErrorResponse({
         code: "INVALID_EXPORT_REQUEST",
-        message: "Format atau spesifikasi chart untuk export tidak valid.",
+        message: "Format atau isi slide untuk export tidak valid.",
         status: 400,
         correlationId,
         details: parsed.error.flatten(),
@@ -108,15 +115,25 @@ export async function POST(req: Request) {
       });
     }
 
-    const { format, chartImages, deckMode } = parsed.data;
-    const spec = parsed.data.spec as unknown as SwpChartSpec;
-    const resolvedDeckMode = deckMode ?? spec.preferredDeckMode ?? "single_slide";
-    const filename = buildExportFilename(spec, format, resolvedDeckMode);
-
-    const buffer =
-      format === "pptx"
+    const { format } = parsed.data;
+    let filename: string;
+    let buffer: Buffer;
+    let exportDetails: Record<string, unknown>;
+    if ("presentation" in parsed.data) {
+      const { presentation } = parsed.data;
+      filename = buildExportFilename({ title: presentation.slides[0].title }, format);
+      buffer = await generatePresentationPptx(presentation);
+      exportDetails = { slideCount: presentation.slides.length };
+    } else {
+      const { chartImages, deckMode } = parsed.data;
+      const spec = parsed.data.spec as unknown as SwpChartSpec;
+      const resolvedDeckMode = deckMode ?? spec.preferredDeckMode ?? "single_slide";
+      filename = buildExportFilename(spec, format, resolvedDeckMode);
+      buffer = format === "pptx"
         ? await generatePptxBuffer(spec, chartImages, { deckMode: resolvedDeckMode })
         : await generatePdfBuffer(spec, chartImages, { deckMode: resolvedDeckMode });
+      exportDetails = { deckMode: resolvedDeckMode, chartKind: spec.kind };
+    }
 
     const contentType =
       format === "pptx"
@@ -126,8 +143,7 @@ export async function POST(req: Request) {
     logStructured("info", "swp_slide_exported", {
       correlationId,
       format,
-      deckMode: resolvedDeckMode,
-      chartKind: spec.kind,
+      ...exportDetails,
       bytes: buffer.length,
     });
 

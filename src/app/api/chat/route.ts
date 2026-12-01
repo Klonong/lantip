@@ -9,6 +9,7 @@ import { getAuthenticatedUserFromRequest } from "@/lib/auth";
 import { createLantipGoogleProvider, getConfiguredGeminiModel } from "@/lib/gemini-client";
 import { loadLantipSystemPrompt } from "@/lib/prompt-loader";
 import { createLantipTools } from "@/lib/swp-tools";
+import { getRequestedPptSlideCount, MAX_PRESENTATION_SLIDES } from "@/lib/presentation";
 import {
   checkRateLimit,
   getClientIdentifier,
@@ -106,11 +107,22 @@ export async function POST(req: Request) {
     const google = createLantipGoogleProvider(apiKey);
     const modelName = getConfiguredGeminiModel();
     const systemPrompt = loadLantipSystemPrompt();
-    const tools = createLantipTools(conn.db);
 
     const lastUserMessage = [...messages].reverse().find((m) => m.role === "user");
-    const lastUserText =
-      typeof lastUserMessage?.content === "string" ? lastUserMessage.content.slice(0, 8000) : "";
+    const content = lastUserMessage?.content;
+    const lastUserText = (typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content.flatMap((part) => part?.type === "text" ? [part.text] : []).join("\n")
+        : ""
+    ).slice(0, 8000);
+    const slideCount = getRequestedPptSlideCount(lastUserText);
+    const tools = createLantipTools(conn.db, slideCount);
+    const slideRequirement = slideCount === undefined
+      ? ""
+      : slideCount >= 1 && slideCount <= MAX_PRESENTATION_SLIDES
+        ? `\nThe requested PowerPoint total is exactly ${slideCount} slides, including any cover.`
+        : `\nThe requested PowerPoint total is outside the 1–${MAX_PRESENTATION_SLIDES} slide range. Explain the limit without offering a file with a different total.`;
 
     logStructured("info", "chat_stream_started", {
       correlationId,
@@ -121,7 +133,7 @@ export async function POST(req: Request) {
 
     const result = streamText({
       model: google(modelName),
-      system: systemPrompt,
+      system: systemPrompt + slideRequirement,
       messages,
       tools,
       maxSteps: 5,
