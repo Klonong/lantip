@@ -10,3 +10,4 @@ coverage/
 data/pglite/
 *.log
 .DS_Store
+.neon

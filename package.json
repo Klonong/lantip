@@ -22,6 +22,8 @@
     "@ai-sdk/google": "^1.2.19",
     "@ai-sdk/react": "^1.2.12",
     "@electric-sql/pglite": "^0.2.17",
+    "@neon/config": "^1.14.13",
+    "@neon/env": "^2.1.16",
     "ai": "^4.3.16",
     "clsx": "^2.1.1",
     "dotenv": "^16.5.0",
