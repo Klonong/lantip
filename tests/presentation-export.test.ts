@@ -6,13 +6,38 @@ import { getRequestedPptSlideCount } from "@/lib/presentation";
 import { createLantipTools } from "@/lib/swp-tools";
 
 describe("PowerPoint from a chat prompt", () => {
+  it("serves the same full, title-first response in PPTX and PDF with a content-based count", async () => {
+    const response = {
+      title: "Tinjauan tenaga kerja",
+      markdown: "## Kapasitas\nKalimat pembuka dari AI.\n\n## Rekomendasi\nCatatan penutup dari AI.",
+    };
+    const download = (format: string) => POST(new Request("http://localhost/api/swp/export", {
+      method: "POST", body: JSON.stringify({ format, response }),
+    }));
+    const ppt = await download("pptx");
+    expect(ppt.status).toBe(200);
+    expect(ppt.headers.get("content-disposition")).toContain("tinjauan-tenaga-kerja.pptx");
+    const zip = await JSZip.loadAsync(await ppt.arrayBuffer());
+    const slides = await Promise.all(zip.file(/^ppt\/slides\/slide\d+\.xml$/).map(f => f.async("string")));
+    expect(slides).toHaveLength(3);
+    expect(slides[0]).toContain(response.title);
+    expect(slides[0]).not.toContain("Kalimat pembuka");
+    expect(slides[1]).toContain("Kalimat pembuka dari AI.");
+    expect(slides[2]).toContain("Catatan penutup dari AI.");
+    expect(slides.every(slide => slide.includes("CORPORATE HR"))).toBe(true);
+    const pdf = await download("pdf");
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get("content-disposition")).toContain("tinjauan-tenaga-kerja.pdf");
+    expect(Buffer.from(await pdf.arrayBuffer()).toString("latin1")).toContain("/Count 3");
+  });
+
   it.each([
     ["Buatkan saya 5 slide PPT dengan slide pertama sebagai judul dan slide kedua berisi ringkasan.", 5],
     ["Create a 7-slide PowerPoint with one chart on slide 2.", 7],
     ["PPT dengan 3 slide, masukkan grafik pada slide ke-2.", 3],
     ["Buat PPT, slide 2 berisi ringkasan.", undefined],
     ["Create 3–5 slides in PPTX.", undefined],
-    ["Buatkan 5 slide PDF.", undefined],
+    ["Buatkan 5 slide PDF.", 5],
   ])("reads the total in %s", (prompt, expected) => {
     expect(getRequestedPptSlideCount(prompt)).toBe(expected);
   });

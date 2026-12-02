@@ -667,6 +667,7 @@ export function LantipChatWorkspace() {
                 <ChatMessageBubble
                   key={msg.id}
                   message={msg}
+                  question={displayMessages[idx - 1]?.role === "user" ? displayMessages[idx - 1].content : undefined}
                   isLastMessage={idx === displayMessages.length - 1}
                   isBusy={isBusy}
                   onSendPrompt={sendPrompt}

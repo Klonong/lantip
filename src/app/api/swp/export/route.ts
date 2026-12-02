@@ -2,11 +2,14 @@ import { z } from "zod";
 import type { SwpChartSpec } from "@/lib/types";
 import {
   buildExportFilename,
+  exportResponsePages,
   generatePdfBuffer,
   generatePresentationPptx,
   generatePptxBuffer,
 } from "@/lib/slide-export";
-import { presentationSchema } from "@/lib/presentation";
+import { MAX_PRESENTATION_SLIDES, presentationSchema } from "@/lib/presentation";
+import { presentationChartSchema } from "@/lib/presentation-chart";
+import { buildResponsePages, SlideCountError } from "@/lib/response-presentation";
 import {
   checkRateLimit,
   getClientIdentifier,
@@ -68,6 +71,26 @@ const chartExportRequestSchema = z.object({
 });
 
 const exportRequestSchema = z.union([
+  z.object({
+    format: z.enum(["pptx", "pdf"]),
+    response: z.object({
+      title: z.string().max(8000).optional(),
+      markdown: z.string().max(1_000_000),
+      requestedSlideCount: z.number().int().min(1).max(MAX_PRESENTATION_SLIDES).optional(),
+      presentation: presentationSchema.optional(),
+      charts: z.array(presentationChartSchema).optional(),
+      visuals: z.array(z.object({
+        title: z.string().min(1),
+        image: z.string().max(8_000_000).regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/)
+          .refine(image => {
+            const header = Buffer.from(image.slice("data:image/png;base64,".length, 56), "base64");
+            return header.length >= 24 && header.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) &&
+              header.toString("ascii", 12, 16) === "IHDR" && header.readUInt32BE(16) > 0 && header.readUInt32BE(20) > 0;
+          }, "Invalid chart preview."),
+      })).optional(),
+    }).refine(input => Boolean(input.markdown.trim() || input.presentation || input.charts?.length || input.visuals?.length),
+      "The response has no content to export."),
+  }),
   z.object({ format: z.literal("pptx"), presentation: presentationSchema }),
   chartExportRequestSchema,
 ]);
@@ -119,7 +142,13 @@ export async function POST(req: Request) {
     let filename: string;
     let buffer: Buffer;
     let exportDetails: Record<string, unknown>;
-    if ("presentation" in parsed.data) {
+    if ("response" in parsed.data) {
+      const response = parsed.data.response;
+      const pages = buildResponsePages(response);
+      filename = buildExportFilename({ title: pages[0].title }, format);
+      buffer = await exportResponsePages(pages, format);
+      exportDetails = { slideCount: pages.length };
+    } else if ("presentation" in parsed.data) {
       const { presentation } = parsed.data;
       filename = buildExportFilename({ title: presentation.slides[0].title }, format);
       buffer = await generatePresentationPptx(presentation);
@@ -159,6 +188,9 @@ export async function POST(req: Request) {
       },
     });
   } catch (err) {
+    if (err instanceof SlideCountError) {
+      return jsonErrorResponse({ code: "SLIDE_COUNT_MISMATCH", message: err.message, status: 422, correlationId });
+    }
     logStructured("error", "swp_slide_export_failed", {
       correlationId,
       error: err instanceof Error ? err.message : String(err),

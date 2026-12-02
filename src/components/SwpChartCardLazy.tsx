@@ -1,12 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { SwpChartSpec } from "@/lib/types";
-
-interface SwpChartCardLazyProps {
-  spec: SwpChartSpec;
-  compact?: boolean;
-}
+import React from "react";
+import type { SwpChartCardProps } from "./SwpChartCard";
 
 const DynamicSwpChartCard = dynamic(
   () => import("./SwpChartCard").then((mod) => mod.SwpChartCard),
@@ -27,6 +23,6 @@ const DynamicSwpChartCard = dynamic(
   }
 );
 
-export function SwpChartCardLazy({ spec, compact }: SwpChartCardLazyProps) {
-  return <DynamicSwpChartCard spec={spec} compact={compact} />;
+export function SwpChartCardLazy(props: SwpChartCardProps) {
+  return <DynamicSwpChartCard {...props} />;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo, useState } from "react";
+import React, { memo, useRef, useState } from "react";
 import Image from "next/image";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -22,6 +22,7 @@ import type {
   SwpChartSpec,
 } from "@/lib/types";
 import type { Presentation } from "@/lib/presentation";
+import { completeAnswerSections } from "@/lib/answer-sections";
 
 export interface DisplayChatMessage {
   id: string;
@@ -131,11 +132,18 @@ function extractToolOutputs(message: DisplayChatMessage) {
     }
   }
 
+  for (const slide of presentation?.slides ?? []) {
+    if (slide.chart && !charts.some(chart => chart.id === slide.chart?.id)) {
+      charts.push(slide.chart);
+    }
+  }
+
   return { charts, benchmarks, outlooks, governanceAlerts, suggestedQuestions, runningTools, presentation };
 }
 
 interface ChatMessageBubbleProps {
   message: DisplayChatMessage;
+  question?: string;
   isLastMessage: boolean;
   isBusy: boolean;
   onSendPrompt: (prompt: string) => void;
@@ -144,48 +152,73 @@ interface ChatMessageBubbleProps {
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({
   message,
+  question,
   isLastMessage,
   isBusy,
   onSendPrompt,
   onRegenerate,
 }: ChatMessageBubbleProps) {
   const [copied, setCopied] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [downloading, setDownloading] = useState<"pptx" | "pdf" | null>(null);
+  const previews = useRef(new Map<string, () => Promise<string | undefined>>());
+  const benchmarkCharts = useRef(new Map<string, SwpChartSpec>());
+  const registerBenchmarkChart = React.useCallback((id: string, chart?: SwpChartSpec) => {
+    if (chart) benchmarkCharts.current.set(id, chart);
+    else benchmarkCharts.current.delete(id);
+  }, []);
+  const registerPreview = React.useCallback((id: string, capture?: () => Promise<string | undefined>) => {
+    if (capture) previews.current.set(id, capture);
+    else previews.current.delete(id);
+  }, []);
   const [downloadError, setDownloadError] = useState("");
   const isUser = message.role === "user";
 
   const { charts, benchmarks, outlooks, governanceAlerts, suggestedQuestions, runningTools, presentation } =
     extractToolOutputs(message);
 
-  const handleDownloadPresentation = async () => {
-    if (!presentation) return;
-    setDownloading(true);
+  const canDownload = (!isLastMessage || !isBusy) &&
+    Boolean(message.content.trim() || presentation || charts.length || benchmarks.length || outlooks.length || governanceAlerts.length);
+  const answer = !isUser && canDownload ? completeAnswerSections(message.content, question) : message.content;
+  const handleDownloadPresentation = async (format: "pptx" | "pdf") => {
+    if (!canDownload || downloading) return;
+    setDownloading(format);
     setDownloadError("");
     try {
-      const res = await fetch("/api/swp/export", {
+      const { collectReplyExport } = await import("@/lib/reply-export");
+      const response = await collectReplyExport({
+        content: answer, question, presentation, charts, benchmarks, outlooks, governanceAlerts,
+      }, previews.current, benchmarkCharts.current);
+      const send = (visuals: typeof response.visuals) => fetch("/api/swp/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ format: "pptx", presentation }),
+        body: JSON.stringify({ format, response: { ...response, visuals } }),
       });
-      if (!res.ok) throw new Error(`Gagal mengunduh PPT (HTTP ${res.status}).`);
+      let res = await send(response.visuals);
+      if (res.status === 413 && response.visuals.length) res = await send([]);
+      if (!res.ok) {
+        const problem = await res.json().catch(() => ({}));
+        throw new Error(problem.error || `Gagal mengunduh ${format.toUpperCase()} (HTTP ${res.status}).`);
+      }
 
       const url = URL.createObjectURL(await res.blob());
       const link = document.createElement("a");
       link.href = url;
-      link.download = res.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "lantip.pptx";
+      link.download = res.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ?? `lantip.${format}`;
+      document.body.appendChild(link);
       link.click();
+      link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 15_000);
     } catch (err) {
-      setDownloadError(err instanceof Error ? err.message : "Gagal mengunduh PPT.");
+      setDownloadError(err instanceof Error ? err.message : "Gagal mengunduh jawaban.");
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   };
 
   const handleCopy = async () => {
-    if (!message.content) return;
+    if (!answer) return;
     try {
-      await navigator.clipboard.writeText(message.content);
+      await navigator.clipboard.writeText(answer);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -252,36 +285,40 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             )}
 
             {/* Assistant Markdown Response */}
-            {message.content && (
+            {answer && (
               <div className="lantip-prose text-sm text-slate-800">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{answer}</ReactMarkdown>
               </div>
             )}
 
-            {presentation && (
-              <div className="mt-3">
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadPresentation()}
-                  disabled={downloading}
-                  aria-busy={downloading}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-xs font-medium text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-60"
-                >
-                  {downloading ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
-                  Unduh PPT · {presentation.slides.length} slide
-                </button>
+            {canDownload && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {(["pptx", "pdf"] as const).map(format => (
+                  <button
+                    key={format}
+                    type="button"
+                    onClick={() => void handleDownloadPresentation(format)}
+                    disabled={downloading !== null}
+                    aria-busy={downloading === format}
+                    title={`Unduh seluruh jawaban sebagai ${format === "pptx" ? "PowerPoint" : "PDF"}`}
+                    className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-xs font-medium text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-60"
+                  >
+                    {downloading === format ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
+                    {format === "pptx" ? "Unduh PPT" : "Unduh PDF"}
+                  </button>
+                ))}
                 {downloadError && <p role="alert" className="mt-1 text-xs text-red-700">{downloadError}</p>}
               </div>
             )}
 
             {/* Inline Lazy-Loaded Competitor Benchmark Cards (Table + Multi-Metric Chart + 3-Yr History + Sources) */}
             {benchmarks.map((benchSpec) => (
-              <CompetitorBenchmarkCardLazy key={benchSpec.id} spec={benchSpec} />
+              <CompetitorBenchmarkCardLazy key={benchSpec.id} spec={benchSpec} onChartChange={registerBenchmarkChart} />
             ))}
 
             {/* Inline Lazy-Loaded Interactive SWP ECharts Cards */}
             {charts.map((chartSpec) => (
-              <SwpChartCardLazy key={chartSpec.id} spec={chartSpec} />
+              <SwpChartCardLazy key={chartSpec.id} spec={chartSpec} inReply onPreview={registerPreview} />
             ))}
 
             {/* Inline P2 Verified Industry Outlook Cards */}
@@ -293,7 +330,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             ))}
 
             {/* Subtle Utility Actions (Copy / Regenerate) */}
-            {!isBusy && message.content && (
+            {!isBusy && answer && (
               <div className="mt-2.5 flex items-center gap-2 pt-1.5 text-[11px] text-slate-400">
                 <button
                   type="button"

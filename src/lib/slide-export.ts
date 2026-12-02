@@ -3,6 +3,8 @@ import JSZip from "jszip";
 import { jsPDF } from "jspdf";
 import type { BusinessOverviewPanelSpec, SwpChartSpec, SwpDeckMode } from "./types";
 import type { Presentation } from "./presentation";
+import type { ResponsePage } from "./response-presentation";
+import { drawPdfResponseTemplate, drawPptxResponseTemplate, loadResponseTemplate } from "./response-template";
 import {
   buildPdfExecutiveDeck,
   buildPptxExecutiveDeck,
@@ -57,7 +59,12 @@ export async function generatePresentationPptx({ slides }: Presentation): Promis
   presentation.layout = "LAYOUT_WIDE";
   presentation.title = slides[0].title;
 
-  for (const { title, body } of slides) {
+  const pointColors: Array<Array<{ idx: number; hex: string }>> = [];
+  for (const { title, body, chart } of slides) {
+    if (chart) {
+      addPptxChartSlide(presentation, chart, pointColors, undefined, title, body);
+      continue;
+    }
     const slide = presentation.addSlide();
     slide.background = { color: "F8FAFC" };
     slide.addText(title, {
@@ -74,7 +81,62 @@ export async function generatePresentationPptx({ slides }: Presentation): Promis
     }
   }
 
-  return Buffer.from(await presentation.write({ outputType: "nodebuffer" }) as Buffer);
+  const buffer = Buffer.from(await presentation.write({ outputType: "nodebuffer" }) as Buffer);
+  return pointColors.length ? sanitizePptxCharts(buffer, pointColors) : buffer;
+}
+
+/** PPTX and PDF consume the same paginated response, including its cover. */
+export async function exportResponsePages(pages: ResponsePage[], format: "pptx" | "pdf"): Promise<Buffer> {
+  const template = await loadResponseTemplate();
+  const title = pages[0].title;
+  if (format === "pptx") {
+    const pres = new PptxGenJS();
+    pres.layout = "LAYOUT_WIDE";
+    pres.title = title;
+    pres.author = "LANTIP";
+    const colors: Array<Array<{ idx: number; hex: string }>> = [];
+    for (const [index, page] of pages.entries()) {
+      const slide = page.chart
+        ? addPptxChartSlide(pres, page.chart, colors, undefined, page.title, page.body, true)
+        : pres.addSlide();
+      const chart = Boolean(page.chart || page.image);
+      drawPptxResponseTemplate(slide, template, { ...page, chart, page: index + 1, total: pages.length });
+      if (page.notes) slide.addNotes(page.notes);
+      if (page.image) {
+        const png = Buffer.from(page.image.slice("data:image/png;base64,".length, 56), "base64");
+        const width = png.readUInt32BE(16);
+        const height = png.readUInt32BE(20);
+        const availableHeight = page.body.length ? 4.2 : 5.85;
+        const scale = Math.min(12.33 / width, availableHeight / height);
+        slide.addImage({ data: page.image, x: (13.333 - width * scale) / 2,
+          y: 1.05 + (availableHeight - height * scale) / 2, w: width * scale, h: height * scale });
+      }
+    }
+    const bytes = Buffer.from(await pres.write({ outputType: "nodebuffer" }) as Buffer);
+    return colors.length ? sanitizePptxCharts(bytes, colors) : bytes;
+  }
+
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: [297, 167.06] });
+  doc.setProperties({ title, author: "LANTIP" });
+  for (const [index, page] of pages.entries()) {
+    if (index > 0) doc.addPage();
+    if (page.chart) drawPdfChartPage(doc, page.chart, undefined, true, page.body.length > 0);
+    await drawPdfResponseTemplate(doc, template, {
+      ...page, chart: Boolean(page.chart || page.image), page: index + 1, total: pages.length,
+    });
+    if (page.image) {
+      const { width, height } = doc.getImageProperties(page.image);
+      const availableHeight = page.body.length ? 94 : 130;
+      const scale = Math.min(274 / width, availableHeight / height);
+      doc.addImage(page.image, "PNG", (297 - width * scale) / 2, 23 + (availableHeight - height * scale) / 2,
+        width * scale, height * scale);
+    }
+    if (page.notes) doc.createAnnotation({
+      type: "text", title: "Jawaban lengkap", contents: page.notes, open: false,
+      bounds: { x: 282, y: 3, w: 3, h: 3 },
+    });
+  }
+  return Buffer.from(doc.output("arraybuffer"));
 }
 
 function buildPanelYoYSummary(panel: BusinessOverviewPanelSpec): string {
@@ -243,11 +305,24 @@ export async function generatePptxBuffer(
 
   if (deckMode === "executive_deck") {
     buildPptxExecutiveDeck(pres, spec, perChartPointColors, chartImages);
-    const out = await pres.write({ outputType: "nodebuffer" });
-    const rawBuffer = Buffer.isBuffer(out) ? out : Buffer.from(out as Uint8Array);
-    return sanitizePptxCharts(rawBuffer, perChartPointColors);
+  } else {
+    addPptxChartSlide(pres, spec, perChartPointColors, chartImages);
   }
 
+  const out = await pres.write({ outputType: "nodebuffer" });
+  return sanitizePptxCharts(Buffer.from(out as Uint8Array), perChartPointColors);
+}
+
+function addPptxChartSlide(
+  pres: PptxGenJS,
+  spec: SwpChartSpec,
+  perChartPointColors: Array<Array<{ idx: number; hex: string }>>,
+  chartImages?: Record<string, string>,
+  title = spec.businessOverview?.slideTitle ?? spec.title,
+  body: string[] = [],
+  inResponse = false
+) {
+  const summaryHeight = body.length ? 1.25 : 0;
   const slide = pres.addSlide();
   slide.background = { color: "FFFFFF" };
 
@@ -277,7 +352,7 @@ export async function generatePptxBuffer(
       margin: 0,
     });
 
-    slide.addText(ov.slideTitle, {
+    slide.addText(title, {
       x: 0.35,
       y: 0.33,
       w: 8.6,
@@ -291,7 +366,7 @@ export async function generatePptxBuffer(
 
     slide.addText(spec.subtitle, {
       x: 0.35,
-      y: 0.7,
+      y: inResponse ? 0.8 : 0.7,
       w: 9.2,
       h: 0.22,
       fontSize: 9.5,
@@ -349,12 +424,12 @@ export async function generatePptxBuffer(
 
     // 2x2 Grid of 4 Separate Charts (Production, Revenue, Headcount, Productivity)
     const cardW = 6.2;
-    const cardH = 2.75;
+    const cardH = 2.75 - summaryHeight / 2;
     const positions = [
       { x: 0.35, y: 1.0 },
       { x: 6.78, y: 1.0 },
-      { x: 0.35, y: 3.87 },
-      { x: 6.78, y: 3.87 },
+      { x: 0.35, y: 3.87 - summaryHeight / 2 },
+      { x: 6.78, y: 3.87 - summaryHeight / 2 },
     ];
 
     ov.panels.slice(0, 4).forEach((panel, idx) => {
@@ -445,7 +520,7 @@ export async function generatePptxBuffer(
             x: pos.x + 0.1,
             y: pos.y + 0.37,
             w: cardW - 0.2,
-            h: 1.66,
+            h: cardH - 1.09,
             barDir: "col",
             barGrouping: "clustered",
             barGapWidthPct: 48,
@@ -485,7 +560,7 @@ export async function generatePptxBuffer(
       // Calculation & % Up/Down Strip beneath the chart
       slide.addShape(pres.ShapeType.rect, {
         x: pos.x + 0.12,
-        y: pos.y + 2.08,
+        y: pos.y + cardH - 0.67,
         w: cardW - 0.24,
         h: 0.58,
         fill: { color: "F8FAFC" },
@@ -525,7 +600,7 @@ export async function generatePptxBuffer(
         ],
         {
           x: pos.x + 0.18,
-          y: pos.y + 2.11,
+          y: pos.y + cardH - 0.64,
           w: cardW - 0.36,
           h: 0.52,
           fontFace: "Segoe UI",
@@ -556,9 +631,9 @@ export async function generatePptxBuffer(
       ],
       {
         x: 0.35,
-        y: 6.83,
+        y: inResponse ? 6.75 : 6.83,
         w: 12.63,
-        h: 0.6,
+        h: inResponse ? 0.38 : 0.6,
         fontFace: "Segoe UI",
         valign: "middle",
         margin: 0,
@@ -578,7 +653,7 @@ export async function generatePptxBuffer(
       margin: 0,
     });
 
-    slide.addText(spec.title, {
+    slide.addText(title, {
       x: 0.45,
       y: 0.4,
       w: 9.6,
@@ -660,7 +735,7 @@ export async function generatePptxBuffer(
         x: 0.45,
         y: 1.28,
         w: 12.43,
-        h: 5.2,
+        h: 5.2 - summaryHeight,
         barDir: spec.kind === "bar" ? "bar" : "col",
         barGrouping: "clustered",
         chartColors: colors,
@@ -746,9 +821,9 @@ export async function generatePptxBuffer(
       ],
       {
         x: 0.45,
-        y: 6.8,
+        y: inResponse ? 6.75 : 6.8,
         w: 12.43,
-        h: 0.62,
+        h: inResponse ? 0.38 : 0.62,
         fontFace: "Segoe UI",
         valign: "middle",
         margin: 0,
@@ -756,9 +831,13 @@ export async function generatePptxBuffer(
     );
   }
 
-  const out = await pres.write({ outputType: "nodebuffer" });
-  const rawBuffer = Buffer.isBuffer(out) ? out : Buffer.from(out as Uint8Array);
-  return sanitizePptxCharts(rawBuffer, perChartPointColors);
+  if (body.length && !inResponse) {
+    slide.addText(body.join("\n"), {
+      x: 0.45, y: 6.66 - summaryHeight, w: 12.43, h: summaryHeight,
+      fontFace: "Segoe UI", fontSize: 13, color: "334155", fit: "shrink", margin: 0,
+    });
+  }
+  return slide;
 }
 
 /**
@@ -859,10 +938,73 @@ export async function generatePdfBuffer(
   const deckMode = options?.deckMode ?? spec.preferredDeckMode ?? "single_slide";
   if (deckMode === "executive_deck") {
     buildPdfExecutiveDeck(doc, spec, drawVectorColumnChartPdf, chartImages);
-    const arrayBuffer = doc.output("arraybuffer");
-    return Buffer.from(arrayBuffer);
+  } else {
+    drawPdfChartPage(doc, spec, chartImages);
   }
+  return Buffer.from(doc.output("arraybuffer"));
+}
 
+function drawPdfSeries(doc: jsPDF, spec: SwpChartSpec, bottom: number) {
+  const values = spec.series.flatMap(series => series.values).filter((v): v is number => v !== null);
+  const min = Math.min(0, ...values);
+  const max = Math.max(0, ...values);
+  const horizontal = spec.kind === "bar";
+  const categoryCount = spec.xAxisLabels.length;
+  const left = horizontal ? 68 : 20;
+  const right = 278;
+  const top = 41;
+  const slot = (horizontal ? bottom - top : right - left) / categoryCount;
+  const position = (v: number) => {
+    const fraction = (v - min) / (max - min || 1);
+    return horizontal ? left + fraction * (right - left) : bottom - fraction * (bottom - top);
+  };
+  const zero = position(0);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.setTextColor(51, 65, 85);
+  spec.xAxisLabels.forEach((label, index) => {
+    const name = spec.targetSimulationFlags?.[index] && !label.endsWith("*") ? label + "*" : label;
+    if (horizontal) doc.text(pdfSafeText(name), left - 2, top + slot * (index + 0.5), { align: "right", maxWidth: 61 });
+    else doc.text(pdfSafeText(name), left + slot * (index + 0.5), bottom + 4, { align: "center", maxWidth: slot });
+  });
+  doc.setDrawColor(148, 163, 184);
+  if (horizontal) doc.line(zero, top, zero, bottom);
+  else doc.line(left, zero, right, zero);
+  spec.series.forEach((series, s) => {
+    const rgb = hexToRgb(series.color);
+    doc.setDrawColor(...rgb);
+    doc.setFillColor(...rgb);
+    const legendX = 12 + (s % 4) * 70;
+    const legendY = 29 + Math.floor(s / 4) * 4;
+    doc.rect(legendX, legendY, 3, 2, "F");
+    doc.text(pdfSafeText(series.name), legendX + 5, legendY + 2, { maxWidth: 61 });
+    let previous: { x: number; y: number } | undefined;
+    series.values.forEach((v, i) => {
+      if (v === null) { previous = undefined; return; }
+      const category = slot * (i + 0.5);
+      const point = position(v);
+      const width = (slot * 0.72) / spec.series.length;
+      const offset = slot * i + slot * 0.14 + s * width;
+      if (spec.kind === "line") {
+        const x = left + category;
+        if (previous) doc.line(previous.x, previous.y, x, point);
+        doc.circle(x, point, 0.8, "F");
+        previous = { x, y: point };
+        doc.text(String(v), x, point - 1.8, { align: "center" });
+      } else if (horizontal) {
+        doc.rect(Math.min(zero, point), top + offset, Math.abs(point - zero), width, "F");
+        doc.text(String(v), point + 1, top + offset + width / 2 + 1);
+      } else {
+        doc.rect(left + offset, Math.min(zero, point), width, Math.abs(zero - point), "F");
+        doc.text(String(v), left + offset + width / 2, point - 1.2, { align: "center" });
+      }
+    });
+  });
+}
+
+function drawPdfChartPage(doc: jsPDF, spec: SwpChartSpec, chartImages?: Record<string, string>, inResponse = false, hasBody = false) {
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
   // White background + Top corporate blue accent bar
   doc.setFillColor(255, 255, 255);
   doc.rect(0, 0, pageW, pageH, "F");
@@ -886,7 +1028,7 @@ export async function generatePdfBuffer(
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8.2);
     doc.setTextColor(71, 85, 105);
-    doc.text(pdfSafeText(spec.subtitle), 8, 18.5);
+    doc.text(pdfSafeText(spec.subtitle), 8, inResponse ? 21 : 18.5);
 
     // Status pills top-right
     doc.setFillColor(254, 243, 199);
@@ -907,12 +1049,13 @@ export async function generatePdfBuffer(
 
     // 2x2 Quadrant Grid
     const cardW = 138;
-    const cardH = 61.5;
+    const reduction = hasBody ? 14 : 0;
+    const cardH = 61.5 - reduction;
     const positions = [
       { x: 8, y: 22 },
       { x: 151, y: 22 },
-      { x: 8, y: 86.2 },
-      { x: 151, y: 86.2 },
+      { x: 8, y: 86.2 - reduction },
+      { x: 151, y: 86.2 - reduction },
     ];
 
     ov.panels.slice(0, 4).forEach((panel, idx) => {
@@ -953,7 +1096,7 @@ export async function generatePdfBuffer(
       const chartX = pos.x + 2.5;
       const chartY = pos.y + 8.6;
       const chartW = cardW - 5;
-      const chartH = 38.2;
+      const chartH = 38.2 - reduction;
 
       let imgRendered = false;
       if (isValidPngDataUrl(panelImg)) {
@@ -990,7 +1133,7 @@ export async function generatePdfBuffer(
       }
 
       // Calculation & YoY % Strip
-      const calcY = pos.y + 47.6;
+      const calcY = pos.y + 47.6 - reduction;
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(226, 232, 240);
       doc.roundedRect(pos.x + 2.5, calcY, cardW - 5, 12.2, 1, 1, "FD");
@@ -1005,7 +1148,9 @@ export async function generatePdfBuffer(
       doc.setFont("helvetica", "normal");
       doc.setFontSize(6.5);
       doc.setTextColor(71, 85, 105);
-      doc.text(yoyText.slice(0, 104), pos.x + 4.2, calcY + 4.4);
+      const stripWidth = cardW - 9;
+      const yoyLines = doc.splitTextToSize(yoyText, stripWidth) as string[];
+      doc.text(yoyLines, pos.x + 4.2, calcY + 2.8, { lineHeightFactor: 1 });
 
       doc.setFont("helvetica", "bold");
       doc.setFontSize(6.8);
@@ -1019,7 +1164,15 @@ export async function generatePdfBuffer(
       const fullCalc = panel.crossCheckNote
         ? `${calcText} (${pdfSafeText(panel.crossCheckNote)})`
         : calcText;
-      doc.text(fullCalc.slice(0, 112), pos.x + 4.2, calcY + 9.4);
+      const calcTop = calcY + 3.8 + yoyLines.length * 2.3;
+      let calcSize = 6.8;
+      let calcLines = doc.splitTextToSize(fullCalc, stripWidth) as string[];
+      while (calcSize > 3 && calcLines.length * calcSize / doc.internal.scaleFactor > calcY + 12 - calcTop) {
+        calcSize -= 0.4;
+        doc.setFontSize(calcSize);
+        calcLines = doc.splitTextToSize(fullCalc, stripWidth);
+      }
+      doc.text(calcLines, pos.x + 4.2, calcTop, { baseline: "top", lineHeightFactor: 1 });
     });
 
     // Bottom Provenance Footer
@@ -1035,7 +1188,7 @@ export async function generatePdfBuffer(
         `${spec.provenance.period}${ov.forecastYear ? ` + ${ov.forecastYear}F Skenario` : ""} | Scope: ${ov.scopeLabel} | Sumber: ${spec.provenance.source} | Status: ${spec.provenance.datasetStatus}`
       ),
       8,
-      157.2
+      inResponse ? 154 : 157.2
     );
 
     doc.setFont("helvetica", "normal");
@@ -1044,7 +1197,7 @@ export async function generatePdfBuffer(
     doc.text(
       "Rule 4: Production = output operasional mentah; KPI SWP = Revenue/HC. Simulasi memerlukan review SWP Sr Expert & persetujuan OE Division Head.",
       8,
-      162.4
+      inResponse ? 157.8 : 162.4
     );
   } else {
     // Standard Single Chart 1-Page Executive Slide PDF
@@ -1088,13 +1241,15 @@ export async function generatePdfBuffer(
       }
     }
 
-    if (!mainImgRendered && spec.series.length > 0 && spec.xAxisLabels.length > 0) {
+    if (inResponse && !mainImgRendered && (spec.kind === "line" || spec.kind === "bar" || spec.series.length > 1)) {
+      drawPdfSeries(doc, spec, hasBody ? 106 : 132);
+    } else if (!mainImgRendered && spec.series.length > 0 && spec.xAxisLabels.length > 0) {
       const s0 = spec.series[0];
       drawVectorColumnChartPdf(doc, {
         x: 16,
         y: 32,
         w: 265,
-        h: 112,
+        h: hasBody ? 86 : 112,
         labels: spec.xAxisLabels.map((lbl, idx) =>
           spec.targetSimulationFlags?.[idx] ? `${lbl}*` : lbl
         ),
@@ -1146,7 +1301,7 @@ export async function generatePdfBuffer(
         `${spec.provenance.period} | Satuan: ${spec.unit} | Sumber: ${spec.provenance.source} | Status: ${spec.provenance.datasetStatus}`
       ),
       10,
-      156.8
+      inResponse ? 154 : 156.8
     );
 
     doc.setFont("helvetica", "normal");
@@ -1155,10 +1310,8 @@ export async function generatePdfBuffer(
     doc.text(
       "Human-owned SWP decision support (Owner: SWP Sr Expert | Approver: OE Division Head). *FY2026 = simulasi target.",
       10,
-      162.4
+      inResponse ? 157.8 : 162.4
     );
   }
 
-  const arrayBuffer = doc.output("arraybuffer");
-  return Buffer.from(arrayBuffer);
 }

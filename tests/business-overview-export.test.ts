@@ -11,6 +11,8 @@ import {
   generatePptxBuffer,
 } from "@/lib/slide-export";
 import { loadLantipSystemPrompt } from "@/lib/prompt-loader";
+import { getRequestedPptSlideCount } from "@/lib/presentation";
+import { createLantipTools } from "@/lib/swp-tools";
 
 describe("LANTIP — Flexible 3-Year PDF/PPT Export & 1-Slide 4-Chart Business Overview", () => {
   let conn: DbConnectionInfo;
@@ -22,6 +24,71 @@ describe("LANTIP — Flexible 3-Year PDF/PPT Export & 1-Slide 4-Chart Business O
 
   afterAll(async () => {
     await conn.close();
+  });
+
+  it("embeds the four requested 2024–2026 trends on slide 2 of the custom planning deck", async () => {
+    const prompt = "hai lantip! buatkan 2 slide power point, slide pertama title Man Power Planning 2027, lalu di slide ke 2 tarik trend chart 3 tahun (start 2024, 2025,2026) production, revenue, headcount & productivity. judul header slide ke 2 business overview";
+    const tools = createLantipTools(conn.db, getRequestedPptSlideCount(prompt), prompt);
+    const options = { toolCallId: "planning", messages: [] };
+    const cover = { title: "Man Power Planning 2027", body: [] };
+    const overview = { title: "Business Overview", body: [] };
+    expect(await tools.preparePowerPoint.execute!({ slides: [cover, overview] }, options))
+      .toHaveProperty("error");
+    const data = await tools.generateBusinessOverviewSlide.execute!({
+      years: [2024, 2025, 2026],
+    }, options);
+    const plan = await tools.preparePowerPoint.execute!({
+      slides: [cover, { ...overview, chartId: data.chart!.id }],
+    }, options);
+    expect(plan.presentation).toBeDefined();
+    const { POST } = await import("@/app/api/swp/export/route");
+    const response = await POST(new Request("http://localhost/api/swp/export", {
+      method: "POST",
+      body: JSON.stringify({ format: "pptx", presentation: plan.presentation }),
+    }));
+    expect(response.status).toBe(200);
+    const zip = await JSZip.loadAsync(await response.arrayBuffer());
+    expect(zip.file(/^ppt\/slides\/slide\d+\.xml$/)).toHaveLength(2);
+    const first = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    expect(first).toContain(cover.title);
+    expect(first).not.toContain("<c:chart ");
+    const second = await zip.file("ppt/slides/slide2.xml")!.async("string");
+    expect(second).toContain(overview.title);
+    const relationships = await zip.file("ppt/slides/_rels/slide2.xml.rels")!.async("string");
+    const chartIds = [...second.matchAll(/<c:chart\b[^>]*\br:id="([^"]+)"/g)].map(m => m[1]);
+    expect(chartIds).toHaveLength(4);
+    for (const [index, panel] of data.chart!.businessOverview!.panels.entries()) {
+      const target = relationships.match(new RegExp(`<Relationship Id="${chartIds[index]}"[^>]*?Target="/ppt/charts/(chart\\d+\\.xml)"`));
+      expect(target).toBeTruthy();
+      const xml = await zip.file(`ppt/charts/${target![1]}`)!.async("string");
+      expect(xml).toContain(panel.shortTitle);
+      expect(xml.match(/<c:cat>[\s\S]*?<\/c:cat>/)?.[0].match(/<c:v>([^<]+)<\/c:v>/g))
+        .toEqual(["<c:v>2024</c:v>", "<c:v>2025</c:v>", "<c:v>2026*</c:v>"]);
+      expect(xml.match(/<c:val>[\s\S]*?<\/c:val>/)?.[0].match(/<c:v>([^<]+)<\/c:v>/g))
+        .toEqual(panel.points.map(pt => `<c:v>${pt.value}</c:v>`));
+    }
+    expect(zip.file(/^ppt\/embeddings\/.*\.xlsx$/)).toHaveLength(4);
+    for (const format of ["pptx", "pdf"]) {
+      const response = await POST(new Request("http://localhost/api/swp/export", {
+        method: "POST",
+        body: JSON.stringify({ format, response: {
+          presentation: plan.presentation, requestedSlideCount: 2,
+          markdown: "Berikut tren portofolio.\n\n## Next Insight\nFY2026 adalah simulasi.\n\n## Recommendation / Takeaways\nValidasi asumsi FY2026.",
+        } }),
+      }));
+      expect(response.status).toBe(200);
+      const bytes = await response.arrayBuffer();
+      if (format === "pdf") {
+        expect(Buffer.from(bytes).toString("latin1")).toContain("/Count 2");
+      } else {
+        const deck = await JSZip.loadAsync(bytes);
+        expect(deck.file(/^ppt\/slides\/slide\d+\.xml$/)).toHaveLength(2);
+        const overviewXml = await deck.file("ppt/slides/slide2.xml")!.async("string");
+        expect(overviewXml.match(/<c:chart\b/g)).toHaveLength(4);
+        expect(overviewXml).toContain("Next Insight: FY2026 adalah simulasi.");
+        expect(overviewXml).toContain("Recommendation / Takeaways: Validasi asumsi FY2026.");
+      }
+    }
   });
 
   it("computes exact deterministic 2024–2026 baseline + 2027F forecast calculations for Mining 4-chart Business Overview", async () => {
@@ -135,10 +202,11 @@ describe("LANTIP — Flexible 3-Year PDF/PPT Export & 1-Slide 4-Chart Business O
     expect(zip.file("ppt/slides/slide2.xml")).toBeNull();
 
     // All 4 separate native charts embedded inside the single slide with strict ECMA-376 OOXML compliance
-    for (let i = 1; i <= 4; i++) {
-      const chartFile = zip.file(`ppt/charts/chart${i}.xml`);
-      expect(chartFile).not.toBeNull();
-      const chartXml = await chartFile!.async("string");
+    const chartFiles = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
+    expect(chartFiles).toHaveLength(4);
+    for (const chartFile of chartFiles) {
+      const chartNumber = chartFile.name.match(/chart(\d+)\.xml$/)![1];
+      const chartXml = await chartFile.async("string");
       // Never emit illegal empty <c:v></c:v> numeric cache nodes or stacked+outEnd combo
       expect(chartXml).not.toContain("<c:v></c:v>");
       expect(chartXml).toContain('<c:grouping val="clustered"/>');
@@ -150,7 +218,7 @@ describe("LANTIP — Flexible 3-Year PDF/PPT Export & 1-Slide 4-Chart Business O
       expect(chartXml).toContain("<c:dPt>");
 
       // Embedded Excel workbook must also contain zero empty numeric <v></v> cells
-      const embFile = zip.file(`ppt/embeddings/Microsoft_Excel_Worksheet${i}.xlsx`);
+      const embFile = zip.file(`ppt/embeddings/Microsoft_Excel_Worksheet${chartNumber}.xlsx`);
       expect(embFile).not.toBeNull();
       const embZip = await JSZip.loadAsync(await embFile!.async("nodebuffer"));
       const sheetXml = await embZip.file("xl/worksheets/sheet1.xml")!.async("string");

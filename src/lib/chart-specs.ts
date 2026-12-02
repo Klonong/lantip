@@ -1257,7 +1257,8 @@ export function buildBusinessOverviewSlideSpec(params: {
  */
 export function buildBenchmarkExportChartSpec(
   benchmark: CompetitorBenchmarkSpec,
-  metric: BenchmarkMetricKey = "revenue_per_hc"
+  metric: BenchmarkMetricKey = "revenue_per_hc",
+  mode: "snapshot" | "trend3y" = "snapshot"
 ): SwpChartSpec {
   const unit =
     metric === "revenue"
@@ -1289,21 +1290,29 @@ export function buildBenchmarkExportChartSpec(
     return m.productionPerHcValue;
   };
 
-  const labels = benchmark.entities.map((e) =>
+  const trend = mode === "trend3y";
+  const labels = trend ? benchmark.comparisonYears.map(String) : benchmark.entities.map((e) =>
     e.isTargetBu ? `${e.name} (Internal)` : `${e.name} (${e.code})`
   );
   const values = benchmark.entities.map((e) => extractVal(e.latest));
 
   return {
-    id: `bench-chart-${benchmark.id}-${metric}`,
-    kind: "column",
-    title: `Competitor Benchmark ${metricLabel} — ${benchmark.targetBuName} vs Peers (FY${benchmark.latestYear})`,
+    id: `bench-chart-${benchmark.id}-${metric}${trend ? "-trend" : ""}`,
+    kind: trend ? "line" : "column",
+    title: `Competitor Benchmark ${metricLabel} — ${benchmark.targetBuName} vs Peers (FY${trend ? benchmark.comparisonYears.join("–") : benchmark.latestYear})`,
     takeaway: benchmark.keyInsights[0],
     subtitle: `${benchmark.outlookIndustry} • FY${benchmark.latestYear} • Internal DATA DUMMY vs Verified Public Filings`,
     xAxisLabels: labels,
     yAxisLabel: metricLabel,
     unit,
-    series: [
+    series: trend ? benchmark.entities.map((entity, index) => ({
+      key: entity.code, name: entity.name, type: "line", unit,
+      color: SWP_COLORS.categoricalCvdSafe[index % SWP_COLORS.categoricalCvdSafe.length],
+      values: benchmark.comparisonYears.map(year => {
+        const row = entity.history.find(point => point.fiscalYear === year);
+        return row ? extractVal(row) : null;
+      }),
+    })) : [
       {
         key: metric,
         name: `FY${benchmark.latestYear}`,

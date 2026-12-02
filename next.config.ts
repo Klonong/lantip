@@ -3,6 +3,9 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || ".next",
   serverExternalPackages: ["pg", "@electric-sql/pglite", "pptxgenjs", "jszip", "jspdf"],
+  outputFileTracingIncludes: {
+    "/api/swp/export": ["./LANTIP_Live chat box Strategic Worforce Planning.pptx", "./src/assets/response-fonts/*"],
+  },
   async headers() {
     return [
       {

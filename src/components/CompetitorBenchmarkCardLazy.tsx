@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { CompetitorBenchmarkSpec } from "@/lib/types";
+import type { CompetitorBenchmarkCardProps } from "./CompetitorBenchmarkCard";
 
 const DynamicCompetitorBenchmarkCard = dynamic(
   () => import("./CompetitorBenchmarkCard").then((mod) => mod.CompetitorBenchmarkCard),
@@ -21,6 +21,6 @@ const DynamicCompetitorBenchmarkCard = dynamic(
   }
 );
 
-export function CompetitorBenchmarkCardLazy({ spec }: { spec: CompetitorBenchmarkSpec }) {
-  return <DynamicCompetitorBenchmarkCard spec={spec} />;
+export function CompetitorBenchmarkCardLazy(props: CompetitorBenchmarkCardProps) {
+  return <DynamicCompetitorBenchmarkCard {...props} />;
 }

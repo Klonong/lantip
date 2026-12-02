@@ -1,4 +1,4 @@
-import { streamText, type CoreMessage } from "ai";
+import { streamText, wrapLanguageModel, type CoreMessage } from "ai";
 import { z } from "zod";
 import { getDbConnection, runMigrations } from "@/db";
 import { ensureMasterDataSeeded } from "@/lib/swp-analytics";
@@ -9,7 +9,8 @@ import { getAuthenticatedUserFromRequest } from "@/lib/auth";
 import { createLantipGoogleProvider, getConfiguredGeminiModel } from "@/lib/gemini-client";
 import { loadLantipSystemPrompt } from "@/lib/prompt-loader";
 import { createLantipTools } from "@/lib/swp-tools";
-import { getRequestedPptSlideCount, MAX_PRESENTATION_SLIDES } from "@/lib/presentation";
+import { getRequestedSlideCount, MAX_PRESENTATION_SLIDES } from "@/lib/presentation";
+import { answerSectionTransform } from "@/lib/answer-sections";
 import {
   checkRateLimit,
   getClientIdentifier,
@@ -116,13 +117,14 @@ export async function POST(req: Request) {
         ? content.flatMap((part) => part?.type === "text" ? [part.text] : []).join("\n")
         : ""
     ).slice(0, 8000);
-    const slideCount = getRequestedPptSlideCount(lastUserText);
-    const tools = createLantipTools(conn.db, slideCount);
+    const slideCount = getRequestedSlideCount(lastUserText);
+    const tools = createLantipTools(conn.db, slideCount, lastUserText);
+    const validTotal = slideCount !== undefined && slideCount >= 1 && slideCount <= MAX_PRESENTATION_SLIDES;
     const slideRequirement = slideCount === undefined
       ? ""
-      : slideCount >= 1 && slideCount <= MAX_PRESENTATION_SLIDES
-        ? `\nThe requested PowerPoint total is exactly ${slideCount} slides, including any cover.`
-        : `\nThe requested PowerPoint total is outside the 1–${MAX_PRESENTATION_SLIDES} slide range. Explain the limit without offering a file with a different total.`;
+      : validTotal
+        ? `\nUse preparePowerPoint to build exactly ${slideCount} slide(s) for both PPT and PDF. ${slideCount === 1 ? "Place the title and content on the same slide." : "Slide 1 is a title-only cover included in that total."} Fit the requested content, charts, Next Insight and Recommendation / Takeaways into this total.`
+        : `\nThe requested PPT/PDF total is outside the 1–${MAX_PRESENTATION_SLIDES} slide range. Explain the limit and ask for a supported total.`;
 
     logStructured("info", "chat_stream_started", {
       correlationId,
@@ -131,13 +133,38 @@ export async function POST(req: Request) {
       hasSessionId: Boolean(sessionId),
     });
 
+    const maxSteps = validTotal ? 7 : 5;
+    let finishedSteps = 0;
+    let prepared = false;
+    let dataUnavailable = false;
+    const model = google(modelName);
+    // SDK v4's streaming API applies toolChoice to every step. Update it on
+    // each model call so the model can gather data, prepare the deck, then answer.
     const result = streamText({
-      model: google(modelName),
+      model: validTotal ? wrapLanguageModel({ model, middleware: {
+        transformParams: async ({ params }) => {
+          if (params.mode.type !== "regular") return params;
+          const toolChoice = prepared || finishedSteps >= maxSteps - 1 ? { type: "none" as const }
+            : dataUnavailable ? { type: "auto" as const }
+            : finishedSteps >= maxSteps - 3 ? { type: "tool" as const, toolName: "preparePowerPoint" }
+            : { type: "required" as const };
+          return { ...params, mode: { ...params.mode, toolChoice } };
+        },
+      } }) : model,
       system: systemPrompt + slideRequirement,
       messages,
       tools,
-      maxSteps: 5,
+      maxSteps,
       temperature: 0.1,
+      experimental_transform: answerSectionTransform(lastUserText, maxSteps),
+      onStepFinish: step => {
+        finishedSteps++;
+        for (const call of step.toolResults) {
+          const result = call.result;
+          if (call.toolName === "preparePowerPoint" && result && "presentation" in result && result.presentation) prepared = true;
+          if (result && "found" in result && result.found === false) dataUnavailable = true;
+        }
+      },
       onFinish: async (event) => {
         const latencyMs = Date.now() - start;
         const toolsUsed = event.steps.flatMap((s) => s.toolCalls.map((tc) => tc.toolName));

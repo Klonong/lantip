@@ -8,24 +8,22 @@ import {
   Building2,
   ExternalLink,
   FileSpreadsheet,
-  FileText,
   Info,
   Lightbulb,
   LineChart,
-  Loader2,
-  Presentation,
   ShieldCheck,
 } from "lucide-react";
 import type {
   BenchmarkMetricKey,
   CompetitorBenchmarkSpec,
   CompetitorYearMetrics,
-  SwpDeckMode,
 } from "@/lib/types";
 import { buildBenchmarkExportChartSpec, SWP_COLORS } from "@/lib/chart-specs";
+import type { SwpChartSpec } from "@/lib/types";
 
-interface CompetitorBenchmarkCardProps {
+export interface CompetitorBenchmarkCardProps {
   spec: CompetitorBenchmarkSpec;
+  onChartChange?: (id: string, chart?: SwpChartSpec) => void;
 }
 
 const METRIC_OPTIONS: Array<{ key: BenchmarkMetricKey; label: string }> = [
@@ -69,18 +67,16 @@ function formatMetricShort(val: number | null, metric: BenchmarkMetricKey, unit:
   return num;
 }
 
-export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) {
+export function CompetitorBenchmarkCard({ spec, onChartChange }: CompetitorBenchmarkCardProps) {
   const chartRef = useRef<HTMLDivElement | null>(null);
-  const chartInstanceRef = useRef<echarts.ECharts | null>(null);
 
   const [activeMetric, setActiveMetric] = useState<BenchmarkMetricKey>("revenue_per_hc");
   const [chartMode, setChartMode] = useState<"snapshot" | "trend3y">("snapshot");
   const [tableTab, setTableTab] = useState<"latest" | "history">("latest");
-  const [exportingKey, setExportingKey] = useState<
-    "pptx-single" | "pdf-single" | "pptx-deck" | "pdf-deck" | null
-  >(null);
-  const [exportError, setExportError] = useState<string | null>(null);
-
+  useEffect(() => {
+    onChartChange?.(spec.id, buildBenchmarkExportChartSpec(spec, activeMetric, chartMode));
+    return () => onChartChange?.(spec.id);
+  }, [spec, activeMetric, chartMode, onChartChange]);
   const activeUnit = useMemo(() => {
     if (activeMetric === "revenue") return "Rp triliun";
     if (activeMetric === "production") return spec.productionUnit ?? "Unit";
@@ -278,7 +274,6 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
     const el = chartRef.current;
     if (!el) return;
     const instance = echarts.init(el);
-    chartInstanceRef.current = instance;
     instance.setOption(echartsOption, true);
 
     const observer = new ResizeObserver(() => instance.resize());
@@ -287,80 +282,8 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
     return () => {
       observer.disconnect();
       instance.dispose();
-      chartInstanceRef.current = null;
     };
   }, [echartsOption]);
-
-  const handleExport = async (
-    format: "pptx" | "pdf",
-    deckMode: SwpDeckMode = "single_slide"
-  ) => {
-    if (exportingKey) return;
-    const key = `${format}-${deckMode === "executive_deck" ? "deck" : "single"}` as const;
-    setExportingKey(key);
-    setExportError(null);
-    try {
-      const exportSpec = buildBenchmarkExportChartSpec(spec, activeMetric);
-      const chartImages: Record<string, string> = {};
-      if (chartInstanceRef.current && !chartInstanceRef.current.isDisposed()) {
-        try {
-          const dataUrl = chartInstanceRef.current.getDataURL({
-            type: "png",
-            pixelRatio: 2,
-            backgroundColor: "#ffffff",
-          });
-          if (dataUrl && dataUrl.startsWith("data:image/png;base64,")) {
-            chartImages.main = dataUrl;
-          }
-        } catch {
-          // Fall back cleanly to server-side vector/native chart
-        }
-      }
-
-      const postExport = (includeImages: boolean) =>
-        fetch("/api/swp/export", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(
-            includeImages && Object.keys(chartImages).length > 0
-              ? { format, deckMode, spec: exportSpec, chartImages }
-              : { format, deckMode, spec: exportSpec }
-          ),
-        });
-
-      let res = await postExport(true);
-      if (!res.ok && (res.status === 413 || res.status === 400) && Object.keys(chartImages).length > 0) {
-        res = await postExport(false);
-      }
-
-      if (!res.ok) {
-        let msg = `Gagal export benchmark ke ${format.toUpperCase()} (HTTP ${res.status}).`;
-        try {
-          const errJson = (await res.json()) as { error?: string; message?: string };
-          msg = errJson.message || errJson.error || msg;
-        } catch {
-          // ignore JSON parse failure
-        }
-        throw new Error(msg);
-      }
-
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      const deckSuffix = deckMode === "executive_deck" ? "-deck" : "";
-      link.download = `lantip-benchmark-${spec.targetBuCode.toLowerCase()}-${activeMetric}${deckSuffix}.${format}`;
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 15_000);
-    } catch (err) {
-      setExportError(err instanceof Error ? err.message : `Gagal export ${format.toUpperCase()}.`);
-    } finally {
-      setExportingKey(null);
-    }
-  };
 
   const handleExportCsv = () => {
     const headers = [
@@ -445,62 +368,6 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void handleExport("pptx", "single_slide")}
-            disabled={exportingKey !== null}
-            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 transition disabled:opacity-50"
-            title="Unduh chart benchmark sebagai 1-Slide PowerPoint (.pptx)"
-          >
-            {exportingKey === "pptx-single" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            PPT
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExport("pdf", "single_slide")}
-            disabled={exportingKey !== null}
-            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 transition disabled:opacity-50"
-            title="Unduh chart benchmark sebagai 1-Slide PDF (.pdf)"
-          >
-            {exportingKey === "pdf-single" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            PDF
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExport("pptx", "executive_deck")}
-            disabled={exportingKey !== null}
-            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 transition disabled:opacity-50"
-            title="Unduh Executive Deck 4-Slide PowerPoint (.pptx): Cover, Visual Benchmark, Tabel Perbandingan, Provenance & Governance"
-          >
-            {exportingKey === "pptx-deck" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            4-Slide PPT
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExport("pdf", "executive_deck")}
-            disabled={exportingKey !== null}
-            className="inline-flex items-center gap-1 rounded-lg border border-purple-200 bg-purple-50 px-2 py-1 text-[11px] font-semibold text-purple-800 hover:bg-purple-100 transition disabled:opacity-50"
-            title="Unduh Executive Deck 4-Slide PDF (.pdf): Cover, Visual Benchmark, Tabel Perbandingan, Provenance & Governance"
-          >
-            {exportingKey === "pdf-deck" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            4-Slide PDF
-          </button>
-          <button
-            type="button"
             onClick={handleExportCsv}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 transition"
             title="Unduh data benchmark historis 3 tahun (CSV)"
@@ -510,12 +377,6 @@ export function CompetitorBenchmarkCard({ spec }: CompetitorBenchmarkCardProps) 
           </button>
         </div>
       </div>
-
-      {exportError && (
-        <div className="border-b border-rose-200 bg-rose-50 px-4 py-1.5 text-[11px] text-rose-800">
-          {exportError}
-        </div>
-      )}
 
       {/* Executive KPI Position Strip for Target BU */}
       {targetEntity && (

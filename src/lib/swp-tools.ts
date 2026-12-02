@@ -14,30 +14,65 @@ import { getIndustryOutlookData } from "./swp-outlook";
 import { getGlobalEconomyDashboard } from "./global-economy";
 import { generateSwpMacroForecast } from "./swp-forecast";
 import { benchmarkWithCompetitors } from "./swp-benchmark";
-import { MAX_PRESENTATION_SLIDES, presentationSchema } from "./presentation";
+import { MAX_PRESENTATION_SLIDES, presentationPlanSchema, type Presentation } from "./presentation";
+import { presentationChartSchema } from "./presentation-chart";
+import type { SwpChartSpec } from "./types";
 
 /**
  * Deterministic PostgreSQL-backed SWP tools exposed to Gemini via Vercel AI SDK.
  * Every numeric calculation and chart payload originates from PostgreSQL — zero LLM math guessing.
  */
-export function createLantipTools(db: AppDatabase, requestedSlideCount?: number) {
+export function createLantipTools(db: AppDatabase, requestedSlideCount?: number, requestText = "") {
+  const chartsById = new Map<string, SwpChartSpec>();
+  async function rememberChart<T extends { chart?: SwpChartSpec }>(result: Promise<T>): Promise<T> {
+    const data = await result;
+    if (data.chart) chartsById.set(data.chart.id, data.chart);
+    return data;
+  }
+
   return {
     preparePowerPoint: tool({
-      description: "Prepare an editable PPTX with slides in the user's requested order and with the requested total, including any title slide.",
-      parameters: presentationSchema,
-      execute: async (presentation) => {
+      description: "Build the ordered plan for both PPT and PDF, including the exact requested total. For a visual slide, first generate the chart and supply its chart.id as chartId. Put grounded Next Insight and Recommendation / Takeaways in the slide body. Use generateBusinessOverviewSlide for production, revenue, headcount and productivity together.",
+      parameters: presentationPlanSchema,
+      execute: async (plan) => {
         if (
           requestedSlideCount !== undefined &&
           (requestedSlideCount < 1 || requestedSlideCount > MAX_PRESENTATION_SLIDES)
         ) {
-          return { error: `PowerPoint mendukung 1–${MAX_PRESENTATION_SLIDES} slide per file.` };
+          return { error: `PPT/PDF mendukung 1–${MAX_PRESENTATION_SLIDES} slide per file.` };
         }
-        if (requestedSlideCount !== undefined && presentation.slides.length !== requestedSlideCount) {
+        if (requestedSlideCount !== undefined && plan.slides.length !== requestedSlideCount) {
           return {
             error: `Expected exactly ${requestedSlideCount} slides including the cover. Retry with ${requestedSlideCount} ordered slides.`,
           };
         }
-        return { presentation };
+        if (requestedSlideCount !== undefined && requestedSlideCount > 1 && (plan.slides[0].body.length || plan.slides[0].chartId)) {
+          return { error: "Use a title-only cover as slide 1. Fit the remaining content into the requested total." };
+        }
+        const slides: Presentation["slides"] = [];
+        for (const { chartId, ...slide } of plan.slides) {
+          if (!chartId) {
+            slides.push(slide);
+            continue;
+          }
+          const chart = chartsById.get(chartId);
+          if (!chart) {
+            return { error: "Generate the requested chart in this turn first, then retry with its exact chart.id on the requested slide." };
+          }
+          const embedded = presentationChartSchema.safeParse(chart);
+          if (!embedded.success) {
+            return { error: `Chart "${chart.title}" has an unsupported type or insufficient plottable data for this PowerPoint slide.` };
+          }
+          slides.push({ ...slide, chart: embedded.data });
+        }
+        const requestedVisual = requestText.split(/[.!?\n]/).some((sentence) =>
+          !/\b(?:without|no|not|tanpa|jangan|tidak)\b/i.test(sentence) &&
+          /\b(?:tarik|tampilkan|tambahkan|sertakan|masukkan|buatkan|berisi|dengan|add|include|show|with)\s+(?:(?:an?|the|one|sebuah|\d+|separate|tren[d]?|line|bar|column)\s+)*(?:charts?|grafik|graphs?|diagram|plots?)\b/i.test(sentence)
+        );
+        if (requestedVisual && !slides.some((slide) => slide.chart)) {
+          return { error: "The requested chart is missing. Generate the appropriate chart, then retry with its chart.id on the requested slide." };
+        }
+        return { presentation: { slides } };
       },
     }),
 
@@ -75,7 +110,7 @@ export function createLantipTools(db: AppDatabase, requestedSlideCount?: number)
 
     generateSwpChart: tool({
       description:
-        "Generate an interactive standard SWP chart (blue column chart by default, line chart if requested, or Revenue vs HC combo chart) for a single Business Unit across a time range (e.g., 3-year demography 2024–2026), with flexible PDF and PPTX export support.",
+        "Generate an interactive standard SWP chart (blue column chart by default, line chart if requested, or Revenue vs HC combo chart) for a single Business Unit across a time range (e.g., 3-year demography 2024–2026).",
       parameters: z.object({
         buQuery: z
           .string()
@@ -102,17 +137,13 @@ export function createLantipTools(db: AppDatabase, requestedSlideCount?: number)
           .enum(["pptx", "pdf", "both"])
           .optional()
           .describe('Export highlight preference when user asks for PDF or PPT/PowerPoint ("pdf", "pptx", or "both"). Both PDF and PPTX are always available.'),
-        deckMode: z
-          .enum(["single_slide", "executive_deck"])
-          .optional()
-          .describe('Use "executive_deck" when the user asks for a full 4-slide executive PPTX/PDF presentation deck; omit or use "single_slide" for a 1-slide visual.'),
-      }),
-      execute: async (params) => generateTrendChartData(db, params),
+        }),
+      execute: async (params) => rememberChart(generateTrendChartData(db, params)),
     }),
 
     generateBusinessOverviewSlide: tool({
       description:
-        "Build a 1-slide Executive Business Overview containing 4 SEPARATE demography charts (Production, Revenue, Headcount, and Productivity) side-by-side in a 2x2 slide layout for a Business Unit, an industry (e.g., Mining = BBB + GMR), or the full portfolio across a 3-year window (e.g., 2024–2026), with optional custom next-year forecast percentage adjustments (e.g., 2027 Production +20%, Revenue +15%, Headcount -3%, Productivity +5%) and full deterministic up/down % calculation formulas. Flexibly exportable to both 1-slide PPTX (.pptx) and PDF (.pdf).",
+        "Build a 1-slide Executive Business Overview containing 4 SEPARATE demography charts (Production, Revenue, Headcount, and Productivity) side-by-side in a 2x2 slide layout for a Business Unit, an industry (e.g., Mining = BBB + GMR), or the full portfolio across a 3-year window (e.g., 2024–2026), with optional custom next-year forecast percentage adjustments (e.g., 2027 Production +20%, Revenue +15%, Headcount -3%, Productivity +5%) and full deterministic up/down % calculation formulas.",
       parameters: z.object({
         slideTitle: z
           .string()
@@ -178,13 +209,9 @@ export function createLantipTools(db: AppDatabase, requestedSlideCount?: number)
         preferredExportFormat: z
           .enum(["pptx", "pdf", "both"])
           .optional()
-          .describe('Preferred download format highlighted in UI ("pptx" for PowerPoint, "pdf" for PDF, or "both"). Both PPTX and PDF buttons are always rendered.'),
-        deckMode: z
-          .enum(["single_slide", "executive_deck"])
-          .optional()
-          .describe('Use "single_slide" when the user asks for 1 slide (default), or "executive_deck" when the user asks for a full 4-5 slide executive presentation deck (Cover + KPI, 2x2 Overview, Production & Revenue Deep Dive, Headcount & Productivity Deep Dive, Calculation Audit & Governance Sign-Off).'),
-      }),
-      execute: async (params) => generateBusinessOverviewSlideData(db, params),
+          .describe('Requested document format ("pptx" for PowerPoint, "pdf" for PDF, or "both").'),
+        }),
+      execute: async (params) => rememberChart(generateBusinessOverviewSlideData(db, params)),
     }),
 
     compareBusinessUnits: tool({
@@ -207,7 +234,7 @@ export function createLantipTools(db: AppDatabase, requestedSlideCount?: number)
           .enum(["headcount", "revenue", "productivity"])
           .describe('Metric to compare: "headcount", "revenue", or "productivity" (Revenue/HC).'),
       }),
-      execute: async (params) => compareBusinessUnitsData(db, params),
+      execute: async (params) => rememberChart(compareBusinessUnitsData(db, params)),
     }),
 
     getHcWaterfall: tool({
