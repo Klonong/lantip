@@ -19,16 +19,17 @@ describe("PowerPoint from a chat prompt", () => {
     expect(ppt.headers.get("content-disposition")).toContain("tinjauan-tenaga-kerja.pptx");
     const zip = await JSZip.loadAsync(await ppt.arrayBuffer());
     const slides = await Promise.all(zip.file(/^ppt\/slides\/slide\d+\.xml$/).map(f => f.async("string")));
-    expect(slides).toHaveLength(3);
+    expect(slides).toHaveLength(2);
     expect(slides[0]).toContain(response.title);
     expect(slides[0]).not.toContain("Kalimat pembuka");
     expect(slides[1]).toContain("Kalimat pembuka dari AI.");
-    expect(slides[2]).toContain("Catatan penutup dari AI.");
+    expect(slides[1]).toContain("Rekomendasi");
+    expect(slides[1]).toContain("Catatan penutup dari AI.");
     expect(slides.every(slide => slide.includes("CORPORATE HR"))).toBe(true);
     const pdf = await download("pdf");
     expect(pdf.status).toBe(200);
     expect(pdf.headers.get("content-disposition")).toContain("tinjauan-tenaga-kerja.pdf");
-    expect(Buffer.from(await pdf.arrayBuffer()).toString("latin1")).toContain("/Count 3");
+    expect(Buffer.from(await pdf.arrayBuffer()).toString("latin1")).toMatch(/\/Count 2\b/);
   });
 
   it.each([

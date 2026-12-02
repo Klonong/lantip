@@ -17,6 +17,24 @@ const chart: SwpChartSpec = {
 };
 
 describe("Complete response presentation", () => {
+  it("packs a 41-slide draft of short sections without dropping or reordering the answer", () => {
+    const sections = Array.from({ length: 38 }, (_, index) => [
+      `Bagian ${index + 1}`, `Data untuk bagian ${index + 1} tersedia.`, "Lihat hasil validasi.",
+    ]);
+    sections.push(["Next Insight", "Tinjau pola di seluruh portofolio."],
+      ["Recommendation / Takeaways", "Validasi realisasi sebelum membuat proyeksi."]);
+    const response = {
+      title: "Ringkasan Portofolio",
+      markdown: sections.map(([title, ...body]) => `## ${title}\n\n${body.join("\n\n")}`).join("\n\n"),
+    };
+    expect(buildResponsePresentation(response).slides).toHaveLength(41);
+    const pages = buildResponsePages(response);
+    expect(pages.length).toBeLessThanOrEqual(15);
+    expect(pages[0]).toEqual({ title: response.title, body: [] });
+    expect(pages.slice(1).flatMap(page => [page.title, ...page.body.flatMap(paragraph => paragraph.split("\n"))]))
+      .toEqual(sections.flat());
+  });
+
   it("keeps explicit counts, charts and final insights on the planned pages", () => {
     const response = {
       presentation: { slides: [

@@ -57,9 +57,10 @@ function markdownBlocks(markdown: string): Block[] {
 }
 
 // These pages use the same title/body layout in the PPTX and PDF renderers.
-// Bound both paragraph length and estimated wrapped lines so long answers stay legible.
+// Estimate wrapped lines at the template's standard body font size and
+// include the blank line between paragraphs.
 const MAX_BODY_CHARS = 210;
-const MAX_LINES = 10;
+const MAX_LINES = 14;
 const CHARS_PER_LINE = 64;
 
 function splitParagraph(text: string): string[] {
@@ -186,6 +187,36 @@ type ExportResponse = Parameters<typeof buildResponsePresentation>[0] & {
 
 export class SlideCountError extends Error {}
 
+function compactTextPages([cover, ...content]: ResponsePage[]): ResponsePage[] {
+  const compacted = [cover];
+  let current: ResponsePage | undefined;
+  let lines = 0;
+  const countLines = (body: string[]) => body.reduce((total, paragraph) =>
+    total + paragraph.split("\n").reduce((wrapped, line) =>
+      wrapped + Math.max(1, Math.ceil(line.length / CHARS_PER_LINE)), 0) + 1, 0);
+
+  for (const page of content) {
+    if (page.chart || page.image) {
+      compacted.push(page);
+      current = undefined;
+      continue;
+    }
+    const body = current?.title === page.title && page.body.length
+      ? page.body
+      : [[page.title, ...page.body.slice(0, 1)].join("\n"), ...page.body.slice(1)];
+    const addedLines = countLines(body);
+    if (current && lines + addedLines <= MAX_LINES) {
+      current.body.push(...body);
+      lines += addedLines;
+    } else {
+      current = { ...page, body: [...page.body] };
+      compacted.push(current);
+      lines = countLines(page.body);
+    }
+  }
+  return compacted;
+}
+
 /** Retain short action sections visibly on a fixed-length plan, even if the
  * assistant added them after the plan tool finished. */
 function attachResponseInsights(pages: ResponsePage[], markdown: string) {
@@ -231,7 +262,8 @@ export function buildResponsePages(response: ExportResponse): ResponsePage[] {
   const pages: ResponsePage[] = [
     ...automatic.slides, ...(response.visuals ?? []).map(visual => ({ ...visual, body: [] })),
   ];
-  if (!count || count === pages.length) return pages;
+  if (!count) return compactTextPages(pages);
+  if (count === pages.length) return pages;
 
   // Older saved conversations can predate prepared presentations. Reflow their
   // actual text and visuals into the requested number of content pages.
